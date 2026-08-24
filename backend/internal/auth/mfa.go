@@ -24,6 +24,7 @@ type MFAInfo struct {
 	SecurePhone     string  `json:"securePhone,omitempty"`
 	SecureEmail     string  `json:"secureEmail,omitempty"`
 	Flow            MFAFlow `json:"flow"`
+	TrustAgent      string  `json:"trustAgent"`
 }
 
 var currentMFA *MFAInfo
@@ -31,6 +32,7 @@ var pendingMFAState string
 
 func SetPendingMFAState(s string)  { pendingMFAState = s }
 func GetMFA() *MFAInfo             { return currentMFA }
+func SetMFATrustAgent(v string)    { if currentMFA != nil { currentMFA.TrustAgent = v } }
 func IsSafetyVerifyFlow() bool     { return currentMFA != nil && currentMFA.Flow == MFAFlowSec }
 
 type MFAInitPayload struct {

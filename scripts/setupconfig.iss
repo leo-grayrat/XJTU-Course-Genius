@@ -1,8 +1,8 @@
 ; XJTU Course Genius — Inno Setup Script
-; v4.6.0: auto-relogin on session expiry for all xkfw API calls
+; v4.6.1: MFA login fixes - failN reset, state cleanup, loginType, trustAgent
 
 #define MyAppName "XJTU Course Genius"
-#define MyAppVersion "4.6.0"
+#define MyAppVersion "4.6.1"
 #define MyAppPublisher "Hz"
 #define MyAppExeName "xjtu_course_genius.exe"
 

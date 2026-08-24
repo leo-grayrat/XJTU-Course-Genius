@@ -172,6 +172,10 @@ func FullLoginWithCaptcha(client *resty.Client, account, password, captcha strin
 			}
 		}
 	} else {
+		// 浏览器语义：新开登录页 failN 从 0 开始。
+		// 若全局累积 failCount 作为 failN 发给 CAS，failN>=3 时 CAS 强制验证码 → 死锁。
+		failCount = 0
+
 		fpID, _ = GetFingerprint()
 		session.SetFpVisitorID(fpID)
 
@@ -597,7 +601,12 @@ func CompleteMFALogin(client *resty.Client) error {
 	encPwd, _ := EncryptPassword(s.Password)
 
 	// Step 3: POST login form to CAS with mfaState
-	err = postCASRaw(httpClient, casURL, s.Account, encPwd, execution, currentMFA.State, fpID, "", "")
+	// trustAgent 固定 "true"（原网页"信任此设备"勾选后的值），MFA 流程总是信任
+	trustAgent := ""
+	if currentMFA != nil {
+		trustAgent = currentMFA.TrustAgent
+	}
+	err = postCASRaw(httpClient, casURL, s.Account, encPwd, execution, currentMFA.State, fpID, "", trustAgent)
 	if err != nil {
 		return fmt.Errorf("登录提交失败: %w", err)
 	}
@@ -753,6 +762,7 @@ func extractAccountChoices(htmlContent []byte) []map[string]string {
 
 func detectMFA(client *resty.Client, account, encPwd, fpID string) (need bool, state string, err error) {
 	data := map[string]string{
+		"loginType":   "passwordLogin",
 		"username":    account,
 		"password":    encPwd,
 		"fpVisitorId": fpID,

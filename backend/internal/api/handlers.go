@@ -151,12 +151,16 @@ func (s *Server) HandleMFAVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// trustAgent 固定 "true"（原网页"信任此设备"勾选后的值），MFA 流程总是信任
+	auth.SetMFATrustAgent("true")
+
 	// Save MFA cookies from the client used for Init/Send/Verify before following redirects
 	session.SaveCookiesFromHTTP(s.client.GetClient())
 
 	// Safety Verify flow: submit safety verify form after MFA
 	if auth.IsSafetyVerifyFlow() {
 		if err := auth.FinishSafetyVerifyLogin(s.client); err != nil {
+			auth.ClearMFA()
 			writeJSON(w, 500, map[string]string{"error": "二次认证失败: " + err.Error()})
 			return
 		}
@@ -175,6 +179,8 @@ func (s *Server) HandleMFAVerify(w http.ResponseWriter, r *http.Request) {
 
 	// Regular MFA: follow redirects to register (uses s.client with MFA cookies)
 	if err := auth.CompleteMFALogin(s.client); err != nil {
+		// MFA state 是一次性的：失败必须清除，否则重试用同一 state → 永远 "MFA failed"
+		auth.ClearMFA()
 		writeJSON(w, 500, map[string]string{"error": "MFA验证通过但登录失败: " + err.Error()})
 		return
 	}
