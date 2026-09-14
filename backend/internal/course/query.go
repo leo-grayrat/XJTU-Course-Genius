@@ -2,6 +2,7 @@ package course
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	stdlog "log"
 	"math"
@@ -433,9 +434,37 @@ func CheckCapacity(client *resty.Client, teachingClassID string) (bool, error) {
 	}
 	selected := parseInt(j.Data.NumberOfSelected)
 	capacity := parseInt(j.Data.ClassCapacity)
+	// 教学班容量在业务上不可能为 0。读到 0 说明响应里没有 data（会话失效时
+	// 返回 {"code":"302","msg":"未查询到登录信息"}），若当作"没有余量"处理，
+	// 引擎会误以为课程已满而无限空转。
+	if capacity <= 0 {
+		logSessionInvalidBody(teachingClassID, string(resp.Body()))
+		return false, ErrSessionInvalid
+	}
 	hasRoom := selected < capacity
 	stdlog.Printf("[sel] CheckCapacity %s: %d/%d hasRoom=%v", teachingClassID, selected, capacity, hasRoom)
 	return hasRoom, nil
+}
+
+// ErrSessionInvalid 表示响应结构合法但业务数据为空，通常意味着会话已失效。
+var ErrSessionInvalid = errors.New("会话失效：响应数据为空")
+
+var (
+	invalidBodyLogMu sync.Mutex
+	invalidBodyLogAt time.Time
+)
+
+// logSessionInvalidBody 记录失效响应的原始内容。抢课轮询频率高达每秒十次，
+// 这里做节流以免刷爆日志。
+func logSessionInvalidBody(teachingClassID, body string) {
+	invalidBodyLogMu.Lock()
+	defer invalidBodyLogMu.Unlock()
+	if !invalidBodyLogAt.IsZero() && time.Since(invalidBodyLogAt) < 30*time.Second {
+		return
+	}
+	invalidBodyLogAt = time.Now()
+	stdlog.Printf("[sel] CheckCapacity %s: 容量为 0，判定会话失效, body=%s",
+		teachingClassID, safeSlice(body, 500))
 }
 
 // ── Volunteer slots ──

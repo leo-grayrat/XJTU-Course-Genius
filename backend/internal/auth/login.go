@@ -57,6 +57,9 @@ func isCaptchaPage(body []byte) bool {
 
 // ── session alive check ──
 
+// 会话失效时 xkfw 仍返回 HTTP 200 和结构合法的 JSON，因此不能用状态码、
+// 重定向或"能否反序列化"来判断。这里改为校验业务数据本身：
+// 会话有效时字典接口必然返回校区列表，失效时该列表为空。
 func IsSessionAlive(client *resty.Client) bool {
 	url := fmt.Sprintf("%s/xsxkapp/sys/xsxkapp/publicinfo/dictionary.do?timestamp=%d",
 		baseURL, time.Now().UnixMilli())
@@ -67,13 +70,34 @@ func IsSessionAlive(client *resty.Client) bool {
 	if strings.Contains(resp.Request.URL, "login.xjtu.edu.cn") || strings.Contains(resp.Request.URL, "cas") {
 		return false
 	}
-	if resp.StatusCode() == http.StatusOK {
-		var j struct{ Code interface{} }
-		if json.Unmarshal(resp.Body(), &j) == nil {
-			return true
-		}
+	if resp.StatusCode() != http.StatusOK {
+		return false
 	}
-	return false
+	var j struct {
+		Data struct {
+			DictionaryList struct {
+				XQ []struct {
+					Code string `json:"code"`
+				} `json:"XQ"`
+			} `json:"dictionaryList"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body(), &j); err != nil {
+		stdlog.Printf("[session] dictionary.do 解析失败: %v body=%s", err, truncate(string(resp.Body()), 500))
+		return false
+	}
+	if len(j.Data.DictionaryList.XQ) == 0 {
+		stdlog.Printf("[session] 判定会话失效：dictionary.do 未返回校区列表, body=%s", truncate(string(resp.Body()), 500))
+		return false
+	}
+	return true
+}
+
+func truncate(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max]
 }
 
 // ── tiered re-login ──
@@ -82,7 +106,13 @@ func ReloginIfNeeded(client *resty.Client) error {
 	if IsSessionAlive(client) {
 		return nil
 	}
+	return ForceRelogin(client)
+}
 
+// ForceRelogin 无条件重建会话，跳过存活探测。
+// 服务端会话是固定寿命（实测约 1 小时）而非滑动续期，所以即使探测为存活也需主动刷新；
+// 且调用方若已通过业务数据确认失效，再探测一次只会被误报的"存活"挡住。
+func ForceRelogin(client *resty.Client) error {
 	s := session.Get()
 	stCode := s.StudentCode
 	if stCode == "" {

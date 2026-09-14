@@ -2,7 +2,9 @@ package course
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	stdlog "log"
 	"sync"
 	"time"
 
@@ -103,16 +105,37 @@ func (e *Engine) Stop() {
 	}
 }
 
-func (e *Engine) loop() {
-	// Use the same client that was authenticated during login (saved in engine)
-	// session.NewClient() creates a fresh jar that may not have proper cookies
-	client := e.client
-	if client == nil {
-		client = session.NewClient()
+// logf 同时写入引擎日志（前端面板可见）和进程日志文件。
+func (e *Engine) logf(format string, args ...interface{}) {
+	msg := fmt.Sprintf(format, args...)
+	stdlog.Printf("[sel] %s", msg)
+	e.addLog(msg)
+}
+
+// relogin 重建会话。这里用 ForceRelogin 而非 ReloginIfNeeded：
+// 定期续期时会话尚未过期，失效熔断时已确认过期，两种场景都不该再被存活探测挡住。
+func (e *Engine) relogin(client *resty.Client, reason string) bool {
+	e.logf("%s，正在重新登录...", reason)
+	if err := auth.ForceRelogin(client); err != nil {
+		e.logf("重新登录失败: %v", err)
+		return false
 	}
 	client.SetHeader("Token", session.Get().Token)
+	session.SaveCookies(client)
+	e.logf("重新登录成功")
+	return true
+}
 
-	round := 0
+func (e *Engine) loop() {
+	// 服务端会话是固定寿命（实测约 1 小时）而非滑动续期，必须主动刷新。
+	// 用墙钟时间而不是轮次计数：单轮耗时随待抢课程数和网络状况漂移（实测 120~140ms）。
+	const renewInterval = 25 * time.Minute
+	// 存活探测仍可能误报，因此以实际请求返回的数据作为兜底信号。
+	const invalidRoundsBeforeRelogin = 3
+
+	lastRenew := time.Now()
+	invalidRounds := 0
+	var reloginCooldownUntil time.Time
 
 	for {
 		select {
@@ -121,17 +144,21 @@ func (e *Engine) loop() {
 		default:
 		}
 
-		round++
+		// 每轮重新读取 client：前端触发重新登录时会换成新的实例，
+		// 若在循环外缓存，引擎会一直用着已失效的 cookie 和 Token。
+		e.mu.Lock()
+		client := e.client
+		e.mu.Unlock()
+		if client == nil {
+			// session.NewClient() 的 jar 可能没有完整 cookie，仅作兜底
+			client = session.NewClient()
+			e.SetClient(client)
+		}
+		client.SetHeader("Token", session.Get().Token)
 
-		// Re-login every 4000 rounds (~400s), matching original login.py timing
-		if round%4000 == 0 {
-			e.addLog("保活：重新登录...")
-			if err := auth.ReloginIfNeeded(client); err != nil {
-				e.addLog("重登录失败: " + err.Error())
-				time.Sleep(1 * time.Second)
-				continue
-			}
-			e.addLog("登录状态正常")
+		if time.Since(lastRenew) >= renewInterval {
+			e.relogin(client, "会话定期续期")
+			lastRenew = time.Now()
 		}
 
 		e.mu.Lock()
@@ -161,6 +188,7 @@ func (e *Engine) loop() {
 		type capResult struct {
 			idx     int
 			hasRoom bool
+			err     error
 		}
 
 		var wg sync.WaitGroup
@@ -175,7 +203,7 @@ func (e *Engine) loop() {
 				attemptNum := e.attempts[idx]
 				e.mu.Unlock()
 
-				hasCap, _ := CheckCapacity(client, courses[idx][0])
+				hasCap, capErr := CheckCapacity(client, courses[idx][0])
 
 				name := courses[idx][0]
 				if len(courses[idx]) > 1 {
@@ -190,7 +218,7 @@ func (e *Engine) loop() {
 					e.addLog(fmt.Sprintf("[%s] 发现空位！(第 %d 次尝试)", name, attemptNum))
 				}
 
-				results <- capResult{idx: idx, hasRoom: hasCap}
+				results <- capResult{idx: idx, hasRoom: hasCap, err: capErr}
 			}(j)
 		}
 
@@ -200,11 +228,36 @@ func (e *Engine) loop() {
 		}()
 
 		var available []int
+		sessionInvalid := false
 		for r := range results {
+			if errors.Is(r.err, ErrSessionInvalid) {
+				sessionInvalid = true
+			}
 			if r.hasRoom {
 				available = append(available, r.idx)
 			}
 		}
+
+		// 会话失效时容量数据全是空值，不可据此提交选课。
+		if sessionInvalid {
+			invalidRounds++
+			if invalidRounds >= invalidRoundsBeforeRelogin && time.Now().After(reloginCooldownUntil) {
+				e.logf("连续 %d 轮读到空数据，判定会话已失效", invalidRounds)
+				if e.relogin(client, "会话失效") {
+					lastRenew = time.Now()
+					// 成功说明这条路可用，下次失效应尽快重试，只留最小间隔防止重登录风暴
+					reloginCooldownUntil = time.Now().Add(2 * time.Second)
+				} else {
+					// 重新登录可能因 CAS 要求 MFA 或验证码而失败，退避避免触发风控
+					reloginCooldownUntil = time.Now().Add(30 * time.Second)
+				}
+				invalidRounds = 0
+			}
+			// 失效期间降低轮询频率，避免持续发送无意义的高频请求
+			time.Sleep(1 * time.Second)
+			continue
+		}
+		invalidRounds = 0
 
 		// ── Sequential volunteer for courses with capacity ──
 		grabbed := 0
