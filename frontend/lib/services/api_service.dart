@@ -209,13 +209,36 @@ class ApiService {
   Future<void> dropCourse(String teachingClassId) =>
       _request('POST', '/courses/drop', body: {'teachingClassId': teachingClassId});
 
-  Future<Map<String, dynamic>> queryCourses(String type, {String keyword = ''}) async {
+  Future<Map<String, dynamic>> queryCourses(
+    String type, {
+    String keyword = '',
+    bool refresh = false,
+  }) async {
     final encodedType = Uri.encodeComponent(type);
-    final qs = keyword.isNotEmpty
-        ? '?keyword=${Uri.encodeQueryComponent(keyword)}'
-        : '';
+    final params = <String>[];
+    if (keyword.isNotEmpty) {
+      params.add('keyword=${Uri.encodeQueryComponent(keyword)}');
+    }
+    if (refresh) {
+      params.add('refresh=1');
+    }
+    final qs = params.isNotEmpty ? '?${params.join('&')}' : '';
     final data = await _request('GET', '/courses/query/$encodedType$qs');
     return data is Map<String, dynamic> ? data : <String, dynamic>{'courses': []};
+  }
+
+  Future<void> refreshCourseCache() => _request('POST', '/courses/refresh');
+
+  Future<List<CapacityInfo>> checkCapacityBatch(List<String> ids) async {
+    final cleaned = ids.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    if (cleaned.isEmpty) return [];
+    final qs = Uri.encodeQueryComponent(cleaned.join(','));
+    final data = await _request('GET', '/courses/capacity?ids=$qs');
+    if (data is! List) return [];
+    return data
+        .whereType<Map>()
+        .map((e) => CapacityInfo.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
   }
 
   // ── Selection ──
@@ -272,12 +295,40 @@ class ApiService {
     return data.map<String>((e) => e.toString()).toList();
   }
 
+  // ── Settings & Meta ──
+
+  Future<AppSettings> getSettings() async {
+    final data = await _request('GET', '/settings');
+    if (data is Map<String, dynamic>) {
+      return AppSettings.fromJson(data);
+    }
+    return const AppSettings();
+  }
+
+  Future<AppSettings> saveSettings(AppSettings settings) async {
+    final data = await _request('POST', '/settings', body: settings.toJson());
+    if (data is Map<String, dynamic>) {
+      return AppSettings.fromJson(data);
+    }
+    return settings;
+  }
+
+  Future<BackendMeta> getMeta() async {
+    final data = await _request('GET', '/meta');
+    if (data is Map<String, dynamic>) {
+      return BackendMeta.fromJson(data);
+    }
+    return const BackendMeta();
+  }
+
   // ── Session ──
 
   Future<bool> checkSession() async {
     final data = await _request('GET', '/session/check');
-    return data['alive'] ?? false;
+    return data is Map ? (data['alive'] == true) : false;
   }
 
   Future<void> relogin() => _request('POST', '/relogin');
+
+  Future<void> logout() => _request('POST', '/logout');
 }

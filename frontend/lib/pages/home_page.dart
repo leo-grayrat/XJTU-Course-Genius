@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 import '../main.dart';
 import '../models/course.dart';
 import '../services/api_service.dart';
+import '../services/ime_service.dart';
 import '../theme/app_theme.dart';
+import '../utils/schedule_conflict.dart';
 import '../widgets/sidebar.dart';
 import '../widgets/window_bar.dart';
 import 'home/config_panel.dart';
@@ -12,6 +14,9 @@ import 'home/conflict_picker_dialog.dart';
 import 'home/course_browser_panel.dart';
 import 'home/course_detail_dialog.dart';
 import 'home/selection_control_panel.dart';
+import 'home/settings_panel.dart';
+import 'home/timetable_panel.dart';
+import 'round_page.dart';
 
 class HomePage extends StatefulWidget {
   final ApiService api;
@@ -34,7 +39,11 @@ class _HomePageState extends State<HomePage> {
   int _lastLogCount = 0;
 
   bool _loading = false;
+  bool _refreshingCapacity = false;
   List<dynamic> _tableData = [];
+  List<Map<String, dynamic>> _selectedCourses = [];
+  final Map<String, CapacityInfo> _capacityMap = {};
+  final Map<String, Map<String, dynamic>> _courseDetailCache = {};
 
   List<dynamic> _campusList = [];
   String _currentCampus = '';
@@ -42,6 +51,9 @@ class _HomePageState extends State<HomePage> {
 
   List<List<String>> _wishList = [];
   List<List<String>> _delCourses = [];
+
+  AppSettings _settings = const AppSettings();
+  BackendMeta _meta = const BackendMeta();
 
   SelectionStatus? _selStatus;
   Timer? _statusTimer;
@@ -60,6 +72,7 @@ class _HomePageState extends State<HomePage> {
     api = widget.api;
     _currentCampus = widget.initialCampus;
     _loadConfig();
+    _loadSettingsAndMeta();
     _loadCampus();
     _loadCourseData('selected');
     _loadVolunteerSlots();
@@ -96,6 +109,29 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
+  Future<void> _loadSettingsAndMeta() async {
+    try {
+      final s = await api.getSettings();
+      await ImeService.setEnabled(s.autoImeSwitch);
+      if (mounted) setState(() => _settings = s);
+    } catch (_) {}
+    try {
+      final m = await api.getMeta();
+      if (mounted) setState(() => _meta = m);
+    } catch (_) {}
+  }
+
+  Future<void> _saveSettings(AppSettings s) async {
+    try {
+      final saved = await api.saveSettings(s);
+      await ImeService.setEnabled(saved.autoImeSwitch);
+      if (mounted) setState(() => _settings = saved);
+      _showSuccess('设置已保存');
+    } catch (e) {
+      _handleApiError(e);
+    }
+  }
+
   Future<void> _loadConfig() async {
     try {
       final cfg = await api.getConfig();
@@ -129,28 +165,38 @@ class _HomePageState extends State<HomePage> {
     } catch (_) {}
   }
 
-  Future<void> _loadCourseData(String view) async {
+  Future<void> _loadCourseData(String view, {bool refresh = false}) async {
     setState(() => _loading = true);
     try {
       List<dynamic> data;
       if (view == 'selected') {
         data = await api.getSelectedCourses();
       } else {
-        final result = await api.queryCourses(view, keyword: _keyword);
+        final result =
+            await api.queryCourses(view, keyword: _keyword, refresh: refresh);
         data = (result['courses'] as List?) ?? [];
       }
       if (!mounted) return;
+      final parsedSelected = <Map<String, dynamic>>[];
       for (final c in data) {
         if (c is Map) {
-          final cid = (c['teachingClassId'] ?? '').toString();
-          final cname = (c['courseName'] ?? '').toString();
-          if (cid.isNotEmpty && cname.isNotEmpty) {
-            _courseNameCache[cid] = cname;
+          final m = Map<String, dynamic>.from(c);
+          final cid = (m['teachingClassId'] ?? '').toString();
+          final cname = (m['courseName'] ?? '').toString();
+          if (cid.isNotEmpty) {
+            _courseDetailCache[cid] = m;
+            if (cname.isNotEmpty) _courseNameCache[cid] = cname;
+          }
+          if (view == 'selected') {
+            parsedSelected.add(m);
           }
         }
       }
       setState(() {
         _tableData = data;
+        if (view == 'selected') {
+          _selectedCourses = parsedSelected;
+        }
         _loading = false;
       });
     } catch (e) {
@@ -158,6 +204,62 @@ class _HomePageState extends State<HomePage> {
       setState(() => _loading = false);
       _handleApiError(e);
     }
+  }
+
+  Future<void> _refreshCapacities(List<String> ids) async {
+    if (ids.isEmpty) return;
+    setState(() => _refreshingCapacity = true);
+    try {
+      final infos = await api.checkCapacityBatch(ids);
+      if (!mounted) return;
+      setState(() {
+        for (final info in infos) {
+          _capacityMap[info.teachingClassId] = info;
+        }
+        _refreshingCapacity = false;
+      });
+      _showSuccess('已刷新 ${infos.length} 门课程人数');
+    } catch (e) {
+      if (mounted) setState(() => _refreshingCapacity = false);
+      _handleApiError(e);
+    }
+  }
+
+  Future<CapacityInfo?> _refreshSingleCapacity(String id) async {
+    if (id.isEmpty) return null;
+    try {
+      final infos = await api.checkCapacityBatch([id]);
+      if (infos.isEmpty) return null;
+      final info = infos.first;
+      if (mounted) {
+        setState(() => _capacityMap[info.teachingClassId] = info);
+      }
+      return info;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  List<Map<String, dynamic>> _buildWishCourseMaps() {
+    final result = <Map<String, dynamic>>[];
+    for (final w in _wishList) {
+      if (w.isEmpty) continue;
+      final id = w[0];
+      final cached = _courseDetailCache[id];
+      if (cached != null) {
+        result.add(cached);
+      } else {
+        result.add({
+          'teachingClassId': id,
+          'courseName': w.length > 1 ? w[1] : id,
+          'teacherName': w.length > 2 ? w[2] : '',
+          'teachingPlace': w.length > 3 ? w[3] : '',
+          'classType': w.length > 4 ? w[4] : '',
+          'campus': w.length > 5 ? w[5] : '',
+        });
+      }
+    }
+    return result;
   }
 
   Future<void> _addToWishList(Map<String, dynamic> item) async {
@@ -250,13 +352,19 @@ class _HomePageState extends State<HomePage> {
 
     if (dialogShown && cv == null) return;
 
+    final id = (item['teachingClassId'] ?? '').toString();
+    if (id.isNotEmpty) {
+      _courseDetailCache[id] = item;
+    }
     final entry = [
-      (item['teachingClassId'] ?? '').toString(),
+      id,
       (item['courseName'] ?? '').toString(),
       (item['teacherName'] ?? '').toString(),
       (item['teachingPlace'] ?? '').toString(),
       (item['classType'] ?? _currentView).toString(),
-      _currentCampus,
+      (item['campus']?.toString().isNotEmpty == true)
+          ? item['campus'].toString()
+          : _currentCampus,
       cv ?? '',
     ];
     if (_wishList.any((e) => e.isNotEmpty && e[0] == entry[0])) {
@@ -334,7 +442,12 @@ class _HomePageState extends State<HomePage> {
     _currentCampus = code;
     await api.setCampus(code);
     if (mounted) setState(() {});
-    _loadCourseData(_currentView);
+    if (_currentItem != SidebarItem.selection &&
+        _currentItem != SidebarItem.config &&
+        _currentItem != SidebarItem.settings &&
+        _currentItem != SidebarItem.timetable) {
+      _loadCourseData(_currentView);
+    }
   }
 
   void _onSidebarItem(SidebarItem item) {
@@ -345,6 +458,9 @@ class _HomePageState extends State<HomePage> {
     switch (item) {
       case SidebarItem.selected:
         _currentView = 'selected';
+      case SidebarItem.timetable:
+        _loadCourseData('selected');
+        return;
       case SidebarItem.tjkc:
         _currentView = 'TJKC';
       case SidebarItem.fankc:
@@ -357,15 +473,82 @@ class _HomePageState extends State<HomePage> {
         _currentView = 'TYKC';
       case SidebarItem.selection:
       case SidebarItem.config:
-        break;
+        return;
+      case SidebarItem.settings:
+        _loadSettingsAndMeta();
+        return;
     }
-    if (item != SidebarItem.selection && item != SidebarItem.config) {
-      final savedKw = _tabKeywords[_currentView] ?? '';
-      _keyword = savedKw;
-      _keywordCtl.text = savedKw;
-      _loadCourseData(_currentView);
-      if (_volunteerSlots.isEmpty) _loadVolunteerSlots();
+    final savedKw = _tabKeywords[_currentView] ?? '';
+    _keyword = savedKw;
+    _keywordCtl.text = savedKw;
+    _loadCourseData(_currentView);
+    if (_volunteerSlots.isEmpty) _loadVolunteerSlots();
+  }
+
+  Future<void> _switchRound() async {
+    if (_selecting) {
+      await api.stopSelection();
+      _statusTimer?.cancel();
+      if (mounted) setState(() => _selecting = false);
     }
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RoundPage(api: api, campus: _currentCampus),
+      ),
+    );
+  }
+
+  Future<void> _refreshAllCache() async {
+    try {
+      await api.refreshCourseCache();
+      _showSuccess('课程缓存已清除');
+      if (_currentItem != SidebarItem.selection &&
+          _currentItem != SidebarItem.config &&
+          _currentItem != SidebarItem.settings) {
+        _loadCourseData(_currentView, refresh: true);
+      }
+    } catch (e) {
+      _handleApiError(e);
+    }
+  }
+
+  Future<void> _manualRelogin() async {
+    try {
+      await api.relogin();
+      _showSuccess('会话重新登录成功');
+      _loadSettingsAndMeta();
+    } catch (e) {
+      _handleApiError(e);
+    }
+  }
+
+  Future<void> _logout() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('退出登录'),
+        content: const Text('确定要退出当前账号并返回登录页吗？'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: dangerColor),
+            child: const Text('退出'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    _statusTimer?.cancel();
+    _sessionTimer?.cancel();
+    try {
+      await api.logout();
+    } catch (_) {}
+    redirectToLogin();
   }
 
   void _showSuccess(String msg) {
@@ -415,8 +598,9 @@ class _HomePageState extends State<HomePage> {
     }
     if (event.logicalKey == LogicalKeyboardKey.f5) {
       if (_currentItem != SidebarItem.selection &&
-          _currentItem != SidebarItem.config) {
-        _loadCourseData(_currentView);
+          _currentItem != SidebarItem.config &&
+          _currentItem != SidebarItem.settings) {
+        _loadCourseData(_currentView, refresh: true);
       }
       return KeyEventResult.handled;
     }
@@ -503,6 +687,22 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  void _openCourseDetail(Map<String, dynamic> item, {bool showAdd = true}) {
+    final id = (item['teachingClassId'] ?? '').toString();
+    final conflicts = showAdd
+        ? findScheduleConflicts(item, _selectedCourses)
+        : const <ScheduleConflictMatch>[];
+    showCourseDetailDialog(
+      context: context,
+      item: item,
+      showAddButton: showAdd,
+      liveCapacity: _capacityMap[id],
+      conflicts: conflicts,
+      onRefreshCapacity: id.isEmpty ? null : () => _refreshSingleCapacity(id),
+      onAddToWishList: showAdd ? () => _addToWishList(item) : null,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Focus(
@@ -537,9 +737,8 @@ class _HomePageState extends State<HomePage> {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
-                          gradient: primaryGradient,
+                          color: primaryColor,
                           borderRadius: BorderRadius.circular(12),
-                          boxShadow: shadowSm(primaryColor),
                         ),
                         child: const Row(
                           mainAxisSize: MainAxisSize.min,
@@ -595,6 +794,19 @@ class _HomePageState extends State<HomePage> {
 
   Widget _buildContent() {
     switch (_currentItem) {
+      case SidebarItem.timetable:
+        return TimetablePanel(
+          selectedCourses: _selectedCourses,
+          wishCourses: _buildWishCourseMaps(),
+          onTapCourse: (item) => _openCourseDetail(
+            item,
+            showAdd: !_selectedCourses.any(
+              (s) =>
+                  (s['teachingClassId'] ?? '').toString() ==
+                  (item['teachingClassId'] ?? '').toString(),
+            ),
+          ),
+        );
       case SidebarItem.selection:
         return SelectionControlPanel(
           selecting: _selecting,
@@ -625,21 +837,35 @@ class _HomePageState extends State<HomePage> {
           onPickConflict: _showConflictPicker,
           onRemoveConflict: _removeConflictCourse,
         );
+      case SidebarItem.settings:
+        return SettingsPanel(
+          settings: _settings,
+          meta: _meta,
+          onSaveSettings: _saveSettings,
+          onSwitchRound: _switchRound,
+          onRefreshCache: _refreshAllCache,
+          onRelogin: _manualRelogin,
+          onLogout: _logout,
+          onCopied: _showSuccess,
+        );
       default:
         return CourseBrowserPanel(
           currentView: _currentView,
           keywordController: _keywordCtl,
           loading: _loading,
+          refreshingCapacity: _refreshingCapacity,
           tableData: _tableData,
+          selectedCourses: _selectedCourses,
+          capacityMap: _capacityMap,
           wishList: _wishList,
           volunteerSlots: _volunteerSlots,
           onKeywordChanged: (v) => _keyword = v,
           onSearch: () => _loadCourseData(_currentView),
-          onTapCourse: (item) => showCourseDetailDialog(
-            context: context,
-            item: item,
-            showAddButton: _currentView != 'selected',
-            onAddToWishList: () => _addToWishList(item),
+          onForceRefresh: () => _loadCourseData(_currentView, refresh: true),
+          onRefreshCapacities: _refreshCapacities,
+          onTapCourse: (item) => _openCourseDetail(
+            item,
+            showAdd: _currentView != 'selected',
           ),
           onAddToWishList: _addToWishList,
           onDropCourse: _confirmDropCourse,
