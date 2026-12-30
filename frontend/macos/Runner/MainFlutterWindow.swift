@@ -30,11 +30,8 @@ class MainFlutterWindow: NSWindow {
         self.contentViewController = flutterViewController
         self.setFrame(windowFrame, display: true)
 
-        // Kill any orphaned backend from previous runs
-        let killTask = Process()
-        killTask.launchPath = "/usr/bin/pkill"
-        killTask.arguments = ["-f", "xjtu-genius"]
-        killTask.launch()
+        self.title = "XJTU Course Genius"
+        self.minSize = NSSize(width: 920, height: 600)
 
         // Frameless style: transparent titlebar, content extends to top
         self.titlebarAppearsTransparent = true
@@ -66,7 +63,9 @@ class MainFlutterWindow: NSWindow {
                 result(true)
             } else if call.method == "windowMaximize" {
                 self?.zoom(nil)
-                result(true)
+                result(self?.isZoomed ?? false)
+            } else if call.method == "isWindowMaximized" {
+                result(self?.isZoomed ?? false)
             } else if call.method == "windowClose" {
                 self?.close()
                 result(true)
