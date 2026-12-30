@@ -22,6 +22,7 @@ func NewRouter() *chi.Mux {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Post("/login", s.HandleLogin)
+		r.Post("/logout", s.HandleLogout)
 		r.Post("/account/choose", s.HandleChooseAccount)
 		r.Get("/captcha", s.HandleCaptchaImage)
 		r.Get("/session/check", s.HandleSessionCheck)
@@ -38,6 +39,8 @@ func NewRouter() *chi.Mux {
 
 		r.Get("/courses/selected", s.HandleSelectedCourses)
 		r.Post("/courses/drop", s.HandleDropCourse)
+		r.Post("/courses/refresh", s.HandleCoursesRefresh)
+		r.Get("/courses/capacity", s.HandleCoursesCapacity)
 		r.Get("/courses/query/{type}", s.HandleQueryCourses)
 
 		r.Get("/volunteer/slots", s.HandleVolunteerSlots)
@@ -53,6 +56,9 @@ func NewRouter() *chi.Mux {
 
 		r.Get("/config", s.HandleConfigGet)
 		r.Post("/config", s.HandleConfigSave)
+		r.Get("/settings", s.HandleSettingsGet)
+		r.Post("/settings", s.HandleSettingsSave)
+		r.Get("/meta", s.HandleMeta)
 	})
 
 	return r

@@ -1,6 +1,8 @@
 package session
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -144,18 +146,75 @@ func SetFpVisitorID(id string) {
 	state.mu.Unlock()
 }
 
+// GetToken returns the current token under the state lock.
+func GetToken() string {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.Token
+}
+
+// Clear resets all authentication and round state (used on logout).
+func Clear() {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	state.Account = ""
+	state.Password = ""
+	state.StudentCode = ""
+	state.BatchCode = ""
+	state.BatchType = ""
+	state.Campus = ""
+	state.CampusList = nil
+	state.Token = ""
+	state.Cookies = nil
+	state.FpVisitorID = ""
+}
+
+// IsSessionExpiredBody reports whether an xkfw API response body indicates an
+// expired or kicked session. It matches both CAS HTML redirects and xkfw JSON
+// business-level expiry responses (HTTP 200 with code "302" or matching msg).
+func IsSessionExpiredBody(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return false
+	}
+	if trimmed[0] == '<' {
+		return true
+	}
+	if trimmed[0] != '{' {
+		return false
+	}
+	var env struct {
+		Code interface{} `json:"code"`
+		Msg  string      `json:"msg"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return false
+	}
+	switch c := env.Code.(type) {
+	case string:
+		if c == "302" {
+			return true
+		}
+	case float64:
+		if int(c) == 302 {
+			return true
+		}
+	}
+	if strings.Contains(env.Msg, "未查询到登录信息") ||
+		strings.Contains(env.Msg, "请求数据与登录者身份不一致") {
+		return true
+	}
+	return false
+}
+
 // ── Auto-relogin interceptor ──
 
 // ReloginFunc is called when the session expires during an API call.
 type ReloginFunc func(client *resty.Client) error
 
 // EnableAutoRelogin adds an OnAfterResponse interceptor that detects session
-// expiry (xkfw API returns HTML instead of JSON) and automatically re-logs in
-// then retries the original request.
-//
-// Detection: body starts with '<' AND the original request URL contains
-// "/xsxkapp/*default/index.do") was an API call expecting JSON. Also matches /xsxkapp/sys/xsxkapp/elective/..." (i.e. it was an API call expecting JSON).
-// CAS login flow uses raw http.Client, not resty, so it never triggers.
+// expiry (HTML redirects or xkfw JSON 302 responses), automatically re-logs in,
+// and retries the original request with the refreshed Token and original payload.
 //
 // Backoff: if two relogin attempts happen within 30 seconds, the request
 // is failed immediately to prevent infinite loops.
@@ -166,7 +225,7 @@ func EnableAutoRelogin(client *resty.Client, relogin ReloginFunc) {
 
 	client.OnAfterResponse(func(c *resty.Client, resp *resty.Response) error {
 		body := resp.Body()
-		if len(body) == 0 || body[0] != '<' {
+		if !IsSessionExpiredBody(body) {
 			return nil
 		}
 
@@ -174,10 +233,14 @@ func EnableAutoRelogin(client *resty.Client, relogin ReloginFunc) {
 		// redirects to CAS, resp.Request.URL is login.xjtu.edu.cn but
 		// the original request was to xkfw.
 		origURL := resp.Request.URL
-		if resp.Request.RawRequest != nil {
+		if resp.Request.RawRequest != nil && resp.Request.RawRequest.URL != nil {
 			origURL = resp.Request.RawRequest.URL.String()
 		}
 		if !strings.Contains(origURL, "/xsxkapp/sys/xsxkapp/") {
+			return nil
+		}
+		// Never recursively intercept register.do or xkxf.do called inside relogin.
+		if strings.Contains(origURL, "/student/register.do") || strings.Contains(origURL, "/student/xkxf.do") {
 			return nil
 		}
 
@@ -186,7 +249,7 @@ func EnableAutoRelogin(client *resty.Client, relogin ReloginFunc) {
 			mu.Unlock()
 			return nil
 		}
-		if time.Since(lastRelogin) < 30*time.Second {
+		if !lastRelogin.IsZero() && time.Since(lastRelogin) < 30*time.Second {
 			mu.Unlock()
 			return fmt.Errorf("会话已过期，重新登录失败")
 		}
@@ -207,17 +270,31 @@ func EnableAutoRelogin(client *resty.Client, relogin ReloginFunc) {
 			return fmt.Errorf("自动重新登录失败: %w", err)
 		}
 
-		// Replay the original request with fresh token
+		// Replay the original request with the fresh Token and original body/form data.
 		r := c.R()
 		if rawReq := resp.Request.RawRequest; rawReq != nil {
 			for k, vals := range rawReq.Header {
+				lk := strings.ToLower(k)
+				if lk == "token" || lk == "content-length" || lk == "host" {
+					continue
+				}
 				for _, v := range vals {
 					r.SetHeader(k, v)
 				}
 			}
-			r.SetQueryString(rawReq.URL.RawQuery)
-			r.Method = rawReq.Method
 			r.URL = rawReq.URL.String()
+			r.Method = rawReq.Method
+		} else {
+			r.URL = resp.Request.URL
+			r.Method = resp.Request.Method
+		}
+		if token := GetToken(); token != "" {
+			r.SetHeader("Token", token)
+		}
+		if len(resp.Request.FormData) > 0 {
+			r.SetFormDataFromValues(resp.Request.FormData)
+		} else if resp.Request.Body != nil {
+			r.SetBody(resp.Request.Body)
 		}
 
 		retryResp, reErr := r.Execute(r.Method, r.URL)
@@ -227,7 +304,8 @@ func EnableAutoRelogin(client *resty.Client, relogin ReloginFunc) {
 			mu.Unlock()
 			return reErr
 		}
-		if retryResp.Body()[0] == '<' {
+		retryBody := retryResp.Body()
+		if len(retryBody) == 0 || IsSessionExpiredBody(retryBody) {
 			mu.Lock()
 			lastRelogin = time.Now()
 			mu.Unlock()
@@ -235,7 +313,7 @@ func EnableAutoRelogin(client *resty.Client, relogin ReloginFunc) {
 		}
 
 		resp.RawResponse = retryResp.RawResponse
-		resp.SetBody(retryResp.Body())
+		resp.SetBody(retryBody)
 		return nil
 	})
 }

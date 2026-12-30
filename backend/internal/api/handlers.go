@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"path/filepath"
+	"strings"
 
 	"xjtu-course-genius/internal/auth"
 	"xjtu-course-genius/internal/config"
@@ -14,6 +16,8 @@ import (
 	"github.com/go-resty/resty/v2"
 )
 
+const AppVersion = "4.6.1"
+
 type Server struct {
 	client *resty.Client
 	engine *course.Engine
@@ -21,6 +25,7 @@ type Server struct {
 
 func NewServer() *Server {
 	client := session.NewClient()
+	auth.SetPostReloginHook(course.RestoreRound)
 	return &Server{
 		client: client,
 		engine: course.NewEngine(client),
@@ -67,11 +72,10 @@ func (s *Server) HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	err := auth.FullLoginWithCaptcha(client, req.Account, req.Password, req.Captcha)
 	if err != nil {
-		// Save client cookies so MFA/account-choice/captcha flows can continue
-		session.SaveCookiesFromHTTP(client.GetClient())
-		s.client = client
-		s.engine.SetClient(client)
 		if capErr, ok := err.(*auth.CaptchaNeededError); ok {
+			session.SaveCookiesFromHTTP(client.GetClient())
+			s.client = client
+			s.engine.SetClient(client)
 			resp := map[string]interface{}{
 				"captcha_required": true,
 			}
@@ -82,6 +86,9 @@ func (s *Server) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if acErr, ok := err.(*auth.AccountChoiceNeededError); ok {
+			session.SaveCookiesFromHTTP(client.GetClient())
+			s.client = client
+			s.engine.SetClient(client)
 			writeJSON(w, 200, map[string]interface{}{
 				"account_choice_required": true,
 				"choices":                 acErr.Choices,
@@ -89,6 +96,9 @@ func (s *Server) HandleLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if mfaErr, ok := err.(*auth.MFANeededError); ok {
+			session.SaveCookiesFromHTTP(client.GetClient())
+			s.client = client
+			s.engine.SetClient(client)
 			auth.SetPendingMFAState(mfaErr.State)
 			writeJSON(w, 200, map[string]interface{}{
 				"mfa_required":   true,
@@ -292,8 +302,9 @@ func (s *Server) HandleDropCourse(w http.ResponseWriter, r *http.Request) {
 func (s *Server) HandleQueryCourses(w http.ResponseWriter, r *http.Request) {
 	classType := chi.URLParam(r, "type")
 	keyword := r.URL.Query().Get("keyword")
+	refresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
 
-	courses, total, err := course.QueryCourses(s.client, classType, keyword)
+	courses, total, err := course.QueryCoursesWithRefresh(s.client, classType, keyword, refresh)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -301,6 +312,68 @@ func (s *Server) HandleQueryCourses(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]interface{}{
 		"total":   total,
 		"courses": courses,
+	})
+}
+
+func (s *Server) HandleCoursesRefresh(w http.ResponseWriter, r *http.Request) {
+	course.ClearCourseCache()
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+func (s *Server) HandleCoursesCapacity(w http.ResponseWriter, r *http.Request) {
+	idsParam := strings.TrimSpace(r.URL.Query().Get("ids"))
+	if idsParam == "" {
+		writeJSON(w, 200, []course.CapacityInfo{})
+		return
+	}
+	ids := strings.Split(idsParam, ",")
+	if len(ids) > 50 {
+		ids = ids[:50]
+	}
+	results := course.CheckCapacityBatch(s.client, ids)
+	writeJSON(w, 200, results)
+}
+
+func (s *Server) HandleLogout(w http.ResponseWriter, r *http.Request) {
+	s.engine.Stop()
+	course.ClearCourseCache()
+	auth.ClearMFA()
+	auth.ClearSafetyVerify()
+	auth.ResetFailCount()
+	session.Clear()
+	client := session.NewClient()
+	s.client = client
+	s.engine.SetClient(client)
+	writeJSON(w, 200, map[string]string{"status": "ok"})
+}
+
+func (s *Server) HandleSettingsGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, config.GetSettings())
+}
+
+func (s *Server) HandleSettingsSave(w http.ResponseWriter, r *http.Request) {
+	var req config.AppSettings
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "参数错误"})
+		return
+	}
+	config.SetSettings(req)
+	config.Save()
+	writeJSON(w, 200, config.GetSettings())
+}
+
+func (s *Server) HandleMeta(w http.ResponseWriter, r *http.Request) {
+	st := session.Get()
+	dir := config.Dir()
+	writeJSON(w, 200, map[string]interface{}{
+		"version":     AppVersion,
+		"dataDir":     dir,
+		"configPath":  config.Path(),
+		"logPath":     filepath.Join(dir, "xjtu-genius.log"),
+		"studentCode": st.StudentCode,
+		"batchCode":   st.BatchCode,
+		"batchType":   st.BatchType,
+		"campus":      st.Campus,
 	})
 }
 

@@ -15,7 +15,7 @@ import (
 	"github.com/go-resty/resty/v2"
 )
 
-const baseURL = "https://xkfw.xjtu.edu.cn"
+var baseURL = "https://xkfw.xjtu.edu.cn"
 
 // ── Course cache (per type+campus+batch, invalidated on change) ──
 var courseCache = struct {
@@ -135,29 +135,44 @@ var queryConfigs = map[string]queryConfig{
 }
 
 func QueryCourses(client *resty.Client, classType, keyword string) ([]CourseInfo, int, error) {
+	return QueryCoursesWithRefresh(client, classType, keyword, false)
+}
+
+func QueryCoursesWithRefresh(client *resty.Client, classType, keyword string, refresh bool) ([]CourseInfo, int, error) {
 	classType = strings.ToUpper(classType)
 	if classType == "ALL" {
+		if refresh {
+			ClearCourseCache()
+		}
 		return queryAllTypes(client, keyword)
 	}
 
 	campus := session.Get().Campus
 
+	if refresh {
+		courseCache.mu.Lock()
+		delete(courseCache.data, cacheKey(classType, campus))
+		courseCache.mu.Unlock()
+	}
+
 	// Use cache when no keyword, filter cache when keyword provided
-	if keyword == "" {
-		if cached, ok := getCached(classType, campus); ok {
-			return cached, len(cached), nil
-		}
-	} else {
-		if cached, ok := getCached(classType, campus); ok {
-			kw := strings.ToLower(keyword)
-			var filtered []CourseInfo
-			for _, c := range cached {
-				if strings.Contains(strings.ToLower(c.CourseName), kw) ||
-					strings.Contains(strings.ToLower(c.TeacherName), kw) {
-					filtered = append(filtered, c)
-				}
+	if !refresh {
+		if keyword == "" {
+			if cached, ok := getCached(classType, campus); ok {
+				return cached, len(cached), nil
 			}
-			return filtered, len(filtered), nil
+		} else {
+			if cached, ok := getCached(classType, campus); ok {
+				kw := strings.ToLower(keyword)
+				var filtered []CourseInfo
+				for _, c := range cached {
+					if strings.Contains(strings.ToLower(c.CourseName), kw) ||
+						strings.Contains(strings.ToLower(c.TeacherName), kw) {
+						filtered = append(filtered, c)
+					}
+				}
+				return filtered, len(filtered), nil
+			}
 		}
 	}
 
@@ -406,7 +421,63 @@ func parseDataList(raw json.RawMessage, classType string, hasTCLists, isXGXK boo
 
 // ── Capacity check ──
 
+// CapacityInfo holds real-time enrollment numbers for a single teaching class.
+type CapacityInfo struct {
+	TeachingClassID string `json:"teachingClassId"`
+	Selected        int    `json:"selected"`
+	Capacity        int    `json:"capacity"`
+	HasRoom         bool   `json:"hasRoom"`
+	Error           string `json:"error,omitempty"`
+}
+
 func CheckCapacity(client *resty.Client, teachingClassID string) (bool, error) {
+	info, err := checkCapacityRaw(client, teachingClassID)
+	if err != nil {
+		return false, err
+	}
+	return info.HasRoom, nil
+}
+
+func CheckCapacityDetail(client *resty.Client, teachingClassID string) CapacityInfo {
+	info, err := checkCapacityRaw(client, teachingClassID)
+	if err != nil {
+		info.TeachingClassID = teachingClassID
+		info.Error = err.Error()
+	}
+	return info
+}
+
+func CheckCapacityBatch(client *resty.Client, ids []string) []CapacityInfo {
+	results := make([]CapacityInfo, len(ids))
+	if len(ids) == 0 {
+		return results
+	}
+	sem := make(chan struct{}, 5)
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		id := strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, classID string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			results[idx] = CheckCapacityDetail(client, classID)
+		}(i, id)
+	}
+	wg.Wait()
+	out := make([]CapacityInfo, 0, len(results))
+	for _, r := range results {
+		if r.TeachingClassID != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func checkCapacityRaw(client *resty.Client, teachingClassID string) (CapacityInfo, error) {
 	s := session.Get()
 	url := fmt.Sprintf("%s/xsxkapp/sys/xsxkapp/elective/teachingclass/capacity.do", baseURL)
 	resp, err := client.R().
@@ -419,9 +490,9 @@ func CheckCapacity(client *resty.Client, teachingClassID string) (bool, error) {
 		Get(url)
 	if err != nil {
 		stdlog.Printf("[sel] CheckCapacity %s: HTTP err=%v", teachingClassID, err)
-		return false, err
+		return CapacityInfo{TeachingClassID: teachingClassID}, err
 	}
-	stdlog.Printf("[sel] CheckCapacity %s: status=%d url=%s token=%s", teachingClassID, resp.StatusCode(), resp.Request.URL, s.Token[:20])
+	stdlog.Printf("[sel] CheckCapacity %s: status=%d url=%s token=%s", teachingClassID, resp.StatusCode(), resp.Request.URL, safeSlice(s.Token, 20))
 	var j struct {
 		Data struct {
 			NumberOfSelected string `json:"numberOfSelected"`
@@ -430,7 +501,7 @@ func CheckCapacity(client *resty.Client, teachingClassID string) (bool, error) {
 	}
 	if err := json.Unmarshal(resp.Body(), &j); err != nil {
 		stdlog.Printf("[sel] CheckCapacity %s: parse err=%v body=%s", teachingClassID, err, safeSlice(string(resp.Body()), 200))
-		return false, err
+		return CapacityInfo{TeachingClassID: teachingClassID}, err
 	}
 	selected := parseInt(j.Data.NumberOfSelected)
 	capacity := parseInt(j.Data.ClassCapacity)
@@ -439,11 +510,16 @@ func CheckCapacity(client *resty.Client, teachingClassID string) (bool, error) {
 	// 引擎会误以为课程已满而无限空转。
 	if capacity <= 0 {
 		logSessionInvalidBody(teachingClassID, string(resp.Body()))
-		return false, ErrSessionInvalid
+		return CapacityInfo{TeachingClassID: teachingClassID}, ErrSessionInvalid
 	}
 	hasRoom := selected < capacity
 	stdlog.Printf("[sel] CheckCapacity %s: %d/%d hasRoom=%v", teachingClassID, selected, capacity, hasRoom)
-	return hasRoom, nil
+	return CapacityInfo{
+		TeachingClassID: teachingClassID,
+		Selected:        selected,
+		Capacity:        capacity,
+		HasRoom:         hasRoom,
+	}, nil
 }
 
 // ErrSessionInvalid 表示响应结构合法但业务数据为空，通常意味着会话已失效。
