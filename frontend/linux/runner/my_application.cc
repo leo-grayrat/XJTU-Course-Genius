@@ -28,16 +28,35 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+static gboolean is_valid_xkb_layout(const char* layout) {
+  if (!layout || layout[0] == '\0') return FALSE;
+  for (const char* p = layout; *p != '\0'; ++p) {
+    if (!g_ascii_isalnum(*p) && *p != '_' && *p != '-' && *p != ',') {
+      return FALSE;
+    }
+  }
+  return TRUE;
+}
+
+static void apply_xkb_layout(const char* layout) {
+  if (!is_valid_xkb_layout(layout)) return;
+  gchar* argv[] = {const_cast<gchar*>("setxkbmap"),
+                   const_cast<gchar*>(layout), nullptr};
+  g_spawn_sync(nullptr, argv, nullptr,
+               static_cast<GSpawnFlags>(G_SPAWN_SEARCH_PATH |
+                                        G_SPAWN_STDOUT_TO_DEV_NULL |
+                                        G_SPAWN_STDERR_TO_DEV_NULL),
+               nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+}
+
 static void ime_switch_to_english() {
-  system("setxkbmap us 2>/dev/null");
+  apply_xkb_layout("us");
 }
 
 static gboolean on_window_focus_out(GtkWidget* widget, GdkEventFocus* event,
                                      gpointer user_data) {
   if (saved_layout && saved_layout[0] != '\0') {
-    char cmd[256];
-    snprintf(cmd, sizeof(cmd), "setxkbmap %s 2>/dev/null", saved_layout);
-    system(cmd);
+    apply_xkb_layout(saved_layout);
   }
   return FALSE;
 }
@@ -97,9 +116,7 @@ static void ime_method_call_handler(FlMethodChannel* channel,
     respond_success(method_call);
   } else if (g_strcmp0(method, "restoreIme") == 0) {
     if (saved_layout && saved_layout[0] != '\0') {
-      char cmd[256];
-      snprintf(cmd, sizeof(cmd), "setxkbmap %s 2>/dev/null", saved_layout);
-      system(cmd);
+      apply_xkb_layout(saved_layout);
     }
     g_free(saved_layout);
     saved_layout = NULL;
@@ -108,19 +125,51 @@ static void ime_method_call_handler(FlMethodChannel* channel,
     if (window) gtk_window_iconify(window);
     respond_success(method_call);
   } else if (g_strcmp0(method, "windowMaximize") == 0) {
+    gboolean now_maximized = FALSE;
     if (window) {
       if (gtk_window_is_maximized(window)) {
         gtk_window_unmaximize(window);
+        now_maximized = FALSE;
       } else {
         gtk_window_maximize(window);
+        now_maximized = TRUE;
       }
     }
-    respond_success(method_call);
+    g_autoptr(FlValue) result = fl_value_new_bool(now_maximized);
+    g_autoptr(FlMethodResponse) response =
+        FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+    g_autoptr(GError) error = NULL;
+    if (!fl_method_call_respond(method_call, response, &error)) {
+      g_warning("Failed to respond: %s", error->message);
+    }
+  } else if (g_strcmp0(method, "isWindowMaximized") == 0) {
+    gboolean maximized = window ? gtk_window_is_maximized(window) : FALSE;
+    g_autoptr(FlValue) result = fl_value_new_bool(maximized);
+    g_autoptr(FlMethodResponse) response =
+        FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+    g_autoptr(GError) error = NULL;
+    if (!fl_method_call_respond(method_call, response, &error)) {
+      g_warning("Failed to respond: %s", error->message);
+    }
   } else if (g_strcmp0(method, "windowClose") == 0) {
     if (window) gtk_window_close(window);
     respond_success(method_call);
   } else if (g_strcmp0(method, "windowDrag") == 0) {
-    if (window) gtk_window_begin_move_drag(window, 1, 1, 0, 0);
+    if (window) {
+      GdkWindow* gdk_win = gtk_widget_get_window(GTK_WIDGET(window));
+      if (gdk_win) {
+        GdkDisplay* display = gdk_window_get_display(gdk_win);
+        GdkSeat* seat = gdk_display_get_default_seat(display);
+        GdkDevice* pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
+        gint x_root = 0;
+        gint y_root = 0;
+        if (pointer) {
+          gdk_device_get_position(pointer, NULL, &x_root, &y_root);
+        }
+        gtk_window_begin_move_drag(window, 1, x_root, y_root,
+                                   GDK_CURRENT_TIME);
+      }
+    }
     respond_success(method_call);
   } else {
     respond_not_implemented(method_call);
@@ -137,8 +186,12 @@ static void my_application_activate(GApplication* application) {
 
   // Frameless window: remove decorations to match Windows style
   gtk_window_set_decorated(window, FALSE);
-  gtk_window_set_title(window, "");
+  gtk_window_set_title(window, "XJTU Course Genius");
   gtk_window_set_default_size(window, 1280, 720);
+  GdkGeometry geom{};
+  geom.min_width = 920;
+  geom.min_height = 600;
+  gtk_window_set_geometry_hints(window, NULL, &geom, GDK_HINT_MIN_SIZE);
 
   g_signal_connect(window, "focus-out-event", G_CALLBACK(on_window_focus_out), NULL);
   g_signal_connect(window, "focus-in-event", G_CALLBACK(on_window_focus_in), NULL);
