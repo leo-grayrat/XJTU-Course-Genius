@@ -9,9 +9,38 @@ import (
 	"sync"
 )
 
+type AppSettings struct {
+	PollIntervalMs int   `json:"pollIntervalMs"`
+	AutoImeSwitch  *bool `json:"autoImeSwitch,omitempty"`
+}
+
+func DefaultSettings() AppSettings {
+	enabled := true
+	return AppSettings{
+		PollIntervalMs: 100,
+		AutoImeSwitch:  &enabled,
+	}
+}
+
+func NormalizeSettings(s AppSettings) AppSettings {
+	if s.PollIntervalMs == 0 {
+		s.PollIntervalMs = 100
+	} else if s.PollIntervalMs < 100 {
+		s.PollIntervalMs = 100
+	} else if s.PollIntervalMs > 5000 {
+		s.PollIntervalMs = 5000
+	}
+	if s.AutoImeSwitch == nil {
+		enabled := true
+		s.AutoImeSwitch = &enabled
+	}
+	return s
+}
+
 type ConfigFile struct {
-	Course     [][]string `json:"course"`
-	DelCourses [][]string `json:"delcourses"`
+	Course     [][]string  `json:"course"`
+	DelCourses [][]string  `json:"delcourses"`
+	Settings   AppSettings `json:"settings,omitempty"`
 }
 
 var (
@@ -86,12 +115,14 @@ func Load() {
 				}
 			}
 		}
-		cfg = ConfigFile{Course: [][]string{}, DelCourses: [][]string{}}
+		cfg = ConfigFile{Course: [][]string{}, DelCourses: [][]string{}, Settings: DefaultSettings()}
 		return
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		cfg = ConfigFile{Course: [][]string{}, DelCourses: [][]string{}}
+		cfg = ConfigFile{Course: [][]string{}, DelCourses: [][]string{}, Settings: DefaultSettings()}
+		return
 	}
+	cfg.Settings = NormalizeSettings(cfg.Settings)
 }
 
 func Save() {
@@ -113,7 +144,21 @@ func Save() {
 func Get() ConfigFile {
 	mu.RLock()
 	defer mu.RUnlock()
-	return cfg
+	out := cfg
+	out.Settings = NormalizeSettings(cfg.Settings)
+	return out
+}
+
+func GetSettings() AppSettings {
+	mu.RLock()
+	defer mu.RUnlock()
+	return NormalizeSettings(cfg.Settings)
+}
+
+func SetSettings(s AppSettings) {
+	mu.Lock()
+	cfg.Settings = NormalizeSettings(s)
+	mu.Unlock()
 }
 
 func SetCourse(course [][]string, delcourses [][]string) {

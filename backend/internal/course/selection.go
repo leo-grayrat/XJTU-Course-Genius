@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"xjtu-course-genius/internal/auth"
+	"xjtu-course-genius/internal/config"
 	"xjtu-course-genius/internal/session"
 
 	"github.com/go-resty/resty/v2"
@@ -26,6 +27,9 @@ type Engine struct {
 	attempts  []int      // per-course attempt count
 	ctx       context.Context
 	cancel    context.CancelFunc
+
+	lastSubmitErr   map[int]string
+	lastSubmitErrAt map[int]time.Time
 }
 
 func NewEngine(client *resty.Client) *Engine {
@@ -78,6 +82,8 @@ func (e *Engine) Start() {
 	e.flags = make([]int, len(e.courses))
 	e.attempts = make([]int, len(e.courses))
 	e.logs = make([]string, 0)
+	e.lastSubmitErr = make(map[int]string)
+	e.lastSubmitErrAt = make(map[int]time.Time)
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.mu.Unlock()
 
@@ -280,6 +286,14 @@ func (e *Engine) loop() {
 			if len(courses[j]) > 4 {
 				classType = courses[j][4]
 			}
+			if len(courses[j]) > 5 && courses[j][5] != "" {
+				campus = courses[j][5]
+			}
+
+			name := courses[j][0]
+			if len(courses[j]) > 1 {
+				name = courses[j][1]
+			}
 
 			// Use explicit volunteer index from config, fallback to slot position
 			cv := fmt.Sprintf("%d", j+1)
@@ -287,6 +301,7 @@ func (e *Engine) loop() {
 				cv = courses[j][6]
 			}
 			if err := Volunteer(client, courses[j][0], classType, campus, cv); err != nil {
+				e.logSubmitError(j, name, err)
 				continue
 			}
 
@@ -295,12 +310,10 @@ func (e *Engine) loop() {
 			if j < len(e.flags) {
 				e.flags[j] = 1
 			}
+			delete(e.lastSubmitErr, j)
+			delete(e.lastSubmitErrAt, j)
 			e.mu.Unlock()
 
-			name := courses[j][0]
-			if len(courses[j]) > 1 {
-				name = courses[j][1]
-			}
 			e.addLog(fmt.Sprintf("✓ [%s] 抢课成功！", name))
 			grabbed++
 		}
@@ -317,8 +330,36 @@ func (e *Engine) loop() {
 			e.addLog(fmt.Sprintf("进度: %d/%d", done, len(courses)))
 		}
 
-		// 100ms interval, matching original login.py
-		time.Sleep(100 * time.Millisecond)
+		intervalMs := config.GetSettings().PollIntervalMs
+		if intervalMs < 100 {
+			intervalMs = 100
+		} else if intervalMs > 5000 {
+			intervalMs = 5000
+		}
+		time.Sleep(time.Duration(intervalMs) * time.Millisecond)
+	}
+}
+
+// logSubmitError logs Volunteer submission errors with per-course throttling:
+// a new error message is logged immediately; identical repeats are throttled to 10s.
+func (e *Engine) logSubmitError(idx int, name string, err error) {
+	msg := err.Error()
+	now := time.Now()
+	e.mu.Lock()
+	if e.lastSubmitErr == nil {
+		e.lastSubmitErr = make(map[int]string)
+		e.lastSubmitErrAt = make(map[int]time.Time)
+	}
+	prevMsg := e.lastSubmitErr[idx]
+	prevAt := e.lastSubmitErrAt[idx]
+	shouldLog := prevMsg != msg || prevAt.IsZero() || now.Sub(prevAt) >= 10*time.Second
+	if shouldLog {
+		e.lastSubmitErr[idx] = msg
+		e.lastSubmitErrAt[idx] = now
+	}
+	e.mu.Unlock()
+	if shouldLog {
+		e.logf("[%s] 选课提交失败: %v", name, err)
 	}
 }
 

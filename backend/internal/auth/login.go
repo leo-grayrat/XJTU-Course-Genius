@@ -109,6 +109,14 @@ func ReloginIfNeeded(client *resty.Client) error {
 	return ForceRelogin(client)
 }
 
+var postReloginHook func(*resty.Client)
+
+// SetPostReloginHook registers an optional callback invoked after ForceRelogin
+// refreshes the session token (used to restore the active elective round).
+func SetPostReloginHook(fn func(*resty.Client)) {
+	postReloginHook = fn
+}
+
 // ForceRelogin 无条件重建会话，跳过存活探测。
 // 服务端会话是固定寿命（实测约 1 小时）而非滑动续期，所以即使探测为存活也需主动刷新；
 // 且调用方若已通过业务数据确认失效，再探测一次只会被误报的"存活"挡住。
@@ -137,7 +145,10 @@ func ForceRelogin(client *resty.Client) error {
 						session.SetStudentCode(j.Data.Number)
 					}
 					ResetFailCount()
-						session.SaveCookies(client)
+					session.SaveCookies(client)
+					if postReloginHook != nil {
+						postReloginHook(client)
+					}
 					return nil
 				}
 			}
@@ -152,6 +163,9 @@ func ForceRelogin(client *resty.Client) error {
 	}
 	ResetFailCount()
 	session.SaveCookies(client)
+	if postReloginHook != nil {
+		postReloginHook(client)
+	}
 	return nil
 }
 
@@ -362,6 +376,7 @@ func postCASRaw(httpClient *http.Client, casURL, account, encPwd, execution, mfa
 	// Read body
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
+	stdlog.Printf("[auth] postCASRaw: status=%d finalURL=%s bodyLen=%d", resp.StatusCode, truncate(resp.Request.URL.String(), 120), len(body))
 
 	// Determine if this is a CAS login page (has execution & fm1 form)
 	isCASPage := strings.Contains(string(body), "fm1") && strings.Contains(string(body), "execution")
@@ -812,8 +827,10 @@ func detectMFA(client *resty.Client, account, encPwd, fpID string) (need bool, s
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(resp.Body(), &j); err != nil {
+		stdlog.Printf("[auth] detectMFA: parse err=%v status=%d bodyLen=%d", err, resp.StatusCode(), len(resp.Body()))
 		return false, "", err
 	}
+	stdlog.Printf("[auth] detectMFA: status=%d code=%d need=%v hasState=%v", resp.StatusCode(), j.Code, j.Data.Need, j.Data.State != "")
 	return j.Data.Need, j.Data.State, nil
 }
 
@@ -837,12 +854,14 @@ func doRegisterFromHTTP(httpClient *http.Client) error {
 
 		var j struct {
 			Code interface{} `json:"code"`
+			Msg  string      `json:"msg"`
 			Data struct {
 				Token  string `json:"token"`
 				Number string `json:"number"`
 			} `json:"data"`
 		}
 		json.Unmarshal(body, &j)
+		stdlog.Printf("[auth] doRegisterFromHTTP: number=%s status=%d code=%v hasToken=%v msg=%q", num, resp.StatusCode, j.Code, j.Data.Token != "", j.Msg)
 		if codeIsOK(j.Code) && j.Data.Token != "" {
 			session.SetToken(j.Data.Token)
 			if j.Data.Number != "" {

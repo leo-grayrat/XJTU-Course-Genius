@@ -101,3 +101,20 @@ func EnterRound(client *resty.Client, batchCode string) error {
 	go WarmupCache(client)
 	return nil
 }
+
+// RestoreRound re-submits xkxf.do after an automatic re-login so the server
+// re-binds the refreshed session token to the active elective round.
+func RestoreRound(client *resty.Client) {
+	s := session.Get()
+	if s.BatchCode == "" || s.StudentCode == "" || client == nil {
+		return
+	}
+	url := fmt.Sprintf("%s/xsxkapp/sys/xsxkapp/student/xkxf.do", baseURL)
+	_, _ = client.R().
+		SetFormData(map[string]string{
+			"xh":     s.StudentCode,
+			"xklcdm": s.BatchCode,
+			"xklclx": "01",
+		}).
+		Post(url)
+}
