@@ -46,7 +46,7 @@ void main() {
         theme: appTheme(),
         home: Scaffold(
           body: TimetablePanel(
-            selectedCourses: [
+            selectedCourses: const [
               {
                 'teachingClassId': 'S1',
                 'courseName': '高等数学',
@@ -61,7 +61,7 @@ void main() {
                 ],
               },
             ],
-            wishCourses: [
+            wishCourses: const [
               {
                 'teachingClassId': 'W1',
                 'courseName': '分析化学',
