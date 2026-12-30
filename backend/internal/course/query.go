@@ -87,15 +87,15 @@ func QuerySelected(client *resty.Client) ([]CourseResult, error) {
 	}
 	var j struct {
 		DataList []struct {
-			TeachingClassID string `json:"teachingClassID"`
-			CourseName      string `json:"courseName"`
-			TeacherName     string `json:"teacherName"`
-			TeachingPlace   string `json:"teachingPlace"`
-			CourseType      string `json:"courseType"`
-			CourseTypeName  string `json:"courseTypeName"`
-			Campus          string `json:"campus"`
-			CampusName      string `json:"campusName"`
-			Credit          string `json:"credit"`
+			TeachingClassID string     `json:"teachingClassID"`
+			CourseName      string     `json:"courseName"`
+			TeacherName     string     `json:"teacherName"`
+			TeachingPlace   string     `json:"teachingPlace"`
+			CourseType      string     `json:"courseType"`
+			CourseTypeName  string     `json:"courseTypeName"`
+			Campus          string     `json:"campus"`
+			CampusName      string     `json:"campusName"`
+			Credit          flexString `json:"credit"`
 		} `json:"dataList"`
 	}
 	if err := json.Unmarshal(resp.Body(), &j); err != nil {
@@ -103,17 +103,23 @@ func QuerySelected(client *resty.Client) ([]CourseResult, error) {
 	}
 	var results []CourseResult
 	for _, d := range j.DataList {
+		ctime, cplace := splitTimePlace(d.TeachingPlace)
+		if cplace == "" {
+			cplace = d.TeachingPlace
+		}
 		results = append(results, CourseResult{
 			TeachingClassID: d.TeachingClassID,
 			CourseName:      d.CourseName,
 			TeacherName:     d.TeacherName,
-			TeachingPlace:   d.TeachingPlace,
+			TeachingPlace:   cplace,
+			ClassTime:       ctime,
 			ClassType:       d.CourseType,
-				CourseTypeName:  d.CourseTypeName,
+			CourseTypeName:  d.CourseTypeName,
 			Campus:          d.Campus,
 			CampusName:      d.CampusName,
-			Credit:          d.Credit,
+			Credit:          string(d.Credit),
 			Selected:        true,
+			ScheduleSlots:   ParseScheduleSlots(d.TeachingPlace),
 		})
 	}
 	return results, nil
@@ -318,85 +324,175 @@ func parseDataList(raw json.RawMessage, classType string, hasTCLists, isXGXK boo
 	var results []CourseInfo
 	if isXGXK {
 		var list []struct {
-			TeachingClassID  string `json:"teachingClassID"`
-			CourseName       string `json:"courseName"`
-			TeacherName      string `json:"teacherName"`
-			Campus           string `json:"campus"`
-			CourseType            string `json:"courseType"`
-			CourseTypeName        string `json:"courseTypeName"`
-			PublicCourseType      string `json:"publicCourseType"`
-			PublicCourseTypeName  string `json:"publicCourseTypeName"`
-			TeachingPlace    string `json:"teachingPlace"`
-			TeachingTimeList []struct {
-				WeekName       string `json:"weekName"`
-				DayOfWeek      string `json:"dayOfWeek"`
-				BeginSection   string `json:"beginSection"`
-				EndSection     string `json:"endSection"`
-				TeachingPlace  string `json:"teachingPlace"`
+			TeachingClassID        string     `json:"teachingClassID"`
+			CourseName             string     `json:"courseName"`
+			TeacherName            string     `json:"teacherName"`
+			Campus                 string     `json:"campus"`
+			CourseType             string     `json:"courseType"`
+			CourseTypeName         string     `json:"courseTypeName"`
+			PublicCourseType       string     `json:"publicCourseType"`
+			PublicCourseTypeName   string     `json:"publicCourseTypeName"`
+			TeachingPlace          string     `json:"teachingPlace"`
+			ClassCapacity          flexInt    `json:"classCapacity"`
+			NumberOfSelected       flexInt    `json:"numberOfSelected"`
+			NumberOfFirstVolunteer flexInt    `json:"numberOfFirstVolunteer"`
+			Credit                 flexString `json:"credit"`
+			IsConflict             flexBool   `json:"isConflict"`
+			ConflictDesc           string     `json:"conflictDesc"`
+			IsChoose               flexBool   `json:"isChoose"`
+			IsChosen               flexBool   `json:"isChosen"`
+			IsFull                 flexBool   `json:"isFull"`
+			TeachingTimeList       []struct {
+				WeekName      string  `json:"weekName"`
+				DayOfWeek     flexInt `json:"dayOfWeek"`
+				BeginSection  flexInt `json:"beginSection"`
+				EndSection    flexInt `json:"endSection"`
+				TeachingPlace string  `json:"teachingPlace"`
 			} `json:"teachingTimeList"`
 		}
 		json.Unmarshal(raw, &list)
-		dayNames := map[string]string{"1": "一", "2": "二", "3": "三", "4": "四", "5": "五", "6": "六", "7": "日"}
+		dayNames := map[int]string{1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "日"}
 		for _, item := range list {
 			var timeParts []string
+			var slots []ScheduleSlot
 			seen := map[string]bool{}
 			locPlace := ""
 			for _, ttl := range item.TeachingTimeList {
-				if locPlace == "" && ttl.TeachingPlace != "" { locPlace = ttl.TeachingPlace }
-				day := dayNames[ttl.DayOfWeek]
-				if day == "" { day = ttl.DayOfWeek }
-				part := fmt.Sprintf("%s 星期%s %s-%s节", ttl.WeekName, day, ttl.BeginSection, ttl.EndSection)
-				if !seen[part] { seen[part] = true; timeParts = append(timeParts, part) }
+				if locPlace == "" && ttl.TeachingPlace != "" {
+					locPlace = ttl.TeachingPlace
+				}
+				dayNum := int(ttl.DayOfWeek)
+				day := dayNames[dayNum]
+				if day == "" && dayNum > 0 {
+					day = fmt.Sprintf("%d", dayNum)
+				}
+				part := fmt.Sprintf("%s 星期%s %d-%d节", ttl.WeekName, day, int(ttl.BeginSection), int(ttl.EndSection))
+				if !seen[part] {
+					seen[part] = true
+					timeParts = append(timeParts, part)
+				}
+				if dayNum >= 1 && dayNum <= 7 && int(ttl.BeginSection) > 0 {
+					endSec := int(ttl.EndSection)
+					if endSec < int(ttl.BeginSection) {
+						endSec = int(ttl.BeginSection)
+					}
+					slots = append(slots, ScheduleSlot{
+						DayOfWeek:    dayNum,
+						BeginSection: int(ttl.BeginSection),
+						EndSection:   endSec,
+						Weeks:        ParseWeeks(ttl.WeekName),
+						WeekText:     ttl.WeekName,
+						Place:        ttl.TeachingPlace,
+					})
+				}
+			}
+			if len(slots) == 0 && item.TeachingPlace != "" {
+				slots = ParseScheduleSlots(item.TeachingPlace)
+			}
+			ctime := strings.Join(timeParts, "; ")
+			if ctime == "" && item.TeachingPlace != "" {
+				var p string
+				ctime, p = splitTimePlace(item.TeachingPlace)
+				if locPlace == "" {
+					locPlace = p
+				}
 			}
 			typeName := item.PublicCourseTypeName
-			if typeName == "" { typeName = item.CourseTypeName }
-			if typeName == "" { typeName = classType }
+			if typeName == "" {
+				typeName = item.CourseTypeName
+			}
+			if typeName == "" {
+				typeName = classType
+			}
 			typeCode := item.PublicCourseType
-			if typeCode == "" { typeCode = item.CourseType }
+			if typeCode == "" {
+				typeCode = item.CourseType
+			}
+			capacity := int(item.ClassCapacity)
+			selected := int(item.NumberOfSelected)
+			isFull := bool(item.IsFull) || (capacity > 0 && selected >= capacity)
 			results = append(results, CourseInfo{
-				TeachingClassID: item.TeachingClassID,
-				CourseName:      item.CourseName,
-				TeacherName:     item.TeacherName,
-				TeachingPlace:   locPlace,
-				ClassTime:       strings.Join(timeParts, "; "),
-				ClassType:       classType,
-				CourseTypeName:  typeName,
-				Campus:          item.Campus,
+				TeachingClassID:        item.TeachingClassID,
+				CourseName:             item.CourseName,
+				TeacherName:            item.TeacherName,
+				TeachingPlace:          locPlace,
+				ClassTime:              ctime,
+				ClassType:              classType,
+				CourseTypeName:         typeName,
+				CourseTypeCode:         typeCode,
+				Campus:                 item.Campus,
+				ClassCapacity:          capacity,
+				NumberOfSelected:       selected,
+				NumberOfFirstVolunteer: int(item.NumberOfFirstVolunteer),
+				Credit:                 string(item.Credit),
+				IsConflict:             bool(item.IsConflict),
+				ConflictDesc:           item.ConflictDesc,
+				IsChosen:               bool(item.IsChoose) || bool(item.IsChosen),
+				IsFull:                 isFull,
+				ScheduleSlots:          slots,
 			})
 		}
 	} else if hasTCLists {
 		var list []struct {
-			CourseName string `json:"courseName"`
-			TypeName   string `json:"typeName"`
-				Type       string `json:"type"`
+			CourseName string     `json:"courseName"`
+			TypeName   string     `json:"typeName"`
+			Type       string     `json:"type"`
+			Credit     flexString `json:"credit"`
 			TcList     []struct {
-				TeachingClassID string `json:"teachingClassID"`
-				TeacherName     string `json:"teacherName"`
-				TeachingPlace   string `json:"teachingPlace"`
-				SportName       string `json:"sportName"`
-				Campus          string `json:"campus"`
+				TeachingClassID        string     `json:"teachingClassID"`
+				TeacherName            string     `json:"teacherName"`
+				TeachingPlace          string     `json:"teachingPlace"`
+				SportName              string     `json:"sportName"`
+				Campus                 string     `json:"campus"`
+				ClassCapacity          flexInt    `json:"classCapacity"`
+				NumberOfSelected       flexInt    `json:"numberOfSelected"`
+				NumberOfFirstVolunteer flexInt    `json:"numberOfFirstVolunteer"`
+				Credit                 flexString `json:"credit"`
+				IsConflict             flexBool   `json:"isConflict"`
+				ConflictDesc           string     `json:"conflictDesc"`
+				IsChoose               flexBool   `json:"isChoose"`
+				IsChosen               flexBool   `json:"isChosen"`
+				IsFull                 flexBool   `json:"isFull"`
 			} `json:"tcList"`
 		}
 		json.Unmarshal(raw, &list)
 		for _, a := range list {
 			typeName := a.TypeName
-			if typeName == "" { typeName = classType }
+			if typeName == "" {
+				typeName = classType
+			}
 			for _, tc := range a.TcList {
 				name := a.CourseName
 				if classType == "TYKC" && tc.SportName != "" {
 					name = name + "-" + tc.SportName
 				}
 				ctime, cplace := splitTimePlace(tc.TeachingPlace)
+				credit := string(tc.Credit)
+				if credit == "" {
+					credit = string(a.Credit)
+				}
+				capacity := int(tc.ClassCapacity)
+				selected := int(tc.NumberOfSelected)
+				isFull := bool(tc.IsFull) || (capacity > 0 && selected >= capacity)
 				results = append(results, CourseInfo{
-					TeachingClassID: tc.TeachingClassID,
-					CourseName:      name,
-					TeacherName:     tc.TeacherName,
-					TeachingPlace:   cplace,
-					ClassTime:       ctime,
-					ClassType:       classType,
-					CourseTypeName:  typeName,
-					CourseTypeCode:  a.Type,
-					Campus:          tc.Campus,
+					TeachingClassID:        tc.TeachingClassID,
+					CourseName:             name,
+					TeacherName:            tc.TeacherName,
+					TeachingPlace:          cplace,
+					ClassTime:              ctime,
+					ClassType:              classType,
+					CourseTypeName:         typeName,
+					CourseTypeCode:         a.Type,
+					Campus:                 tc.Campus,
+					ClassCapacity:          capacity,
+					NumberOfSelected:       selected,
+					NumberOfFirstVolunteer: int(tc.NumberOfFirstVolunteer),
+					Credit:                 credit,
+					IsConflict:             bool(tc.IsConflict),
+					ConflictDesc:           tc.ConflictDesc,
+					IsChosen:               bool(tc.IsChoose) || bool(tc.IsChosen),
+					IsFull:                 isFull,
+					ScheduleSlots:          ParseScheduleSlots(tc.TeachingPlace),
 				})
 			}
 		}
