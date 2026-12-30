@@ -114,7 +114,7 @@ class _MfaPageState extends State<MfaPage> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(msg.isNotEmpty ? msg : '访问被拒绝'),
-              backgroundColor: Colors.red.shade400,
+              backgroundColor: dangerColor,
             ),
           );
           Navigator.pop(context, false);
@@ -155,7 +155,7 @@ class _MfaPageState extends State<MfaPage> {
   void _showError(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: Colors.red.shade400),
+      SnackBar(content: Text(msg), backgroundColor: dangerColor),
     );
   }
 
@@ -177,14 +177,10 @@ class _MfaPageState extends State<MfaPage> {
                 width: 400,
                 padding: const EdgeInsets.all(32),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: surfaceColor,
                   borderRadius: BorderRadius.circular(16),
-                  boxShadow: const [
-                    BoxShadow(
-                        color: Color(0x0A000000),
-                        blurRadius: 24,
-                        offset: Offset(0, 4)),
-                  ],
+                  border: Border.all(color: borderColor, width: 0.5),
+                  boxShadow: shadowLg(Colors.black),
                 ),
                 child: _initLoading
               ? const Center(child: CircularProgressIndicator())
@@ -236,7 +232,7 @@ class _MfaPageState extends State<MfaPage> {
               style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w600,
-                  color: Color(0xFF303133))),
+                  color: textPrimary)),
         ),
       ],
     );
@@ -260,24 +256,24 @@ class _MfaPageState extends State<MfaPage> {
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 14),
           decoration: BoxDecoration(
-            color: selected ? const Color(0xFFECF5FF) : Colors.white,
+            color: selected ? primarySoft : surfaceColor,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: selected ? primaryColor : const Color(0xFFEBEEF5),
+              color: selected ? primaryColor : borderColor,
               width: selected ? 2 : 1,
             ),
           ),
           child: Column(
             children: [
               Icon(icon,
-                  color: selected ? primaryColor : const Color(0xFF909399),
+                  color: selected ? primaryColor : textMuted,
                   size: 22),
               const SizedBox(height: 6),
               Text(label,
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: selected ? primaryColor : const Color(0xFF606266),
+                    color: selected ? primaryColor : textSecondary,
                   )),
             ],
           ),
@@ -327,7 +323,7 @@ class _MfaPageState extends State<MfaPage> {
               decoration: const InputDecoration(
                 hintText: '输入验证码',
                 prefixIcon:
-                    Icon(Icons.pin_outlined, color: Color(0xFFC0C4CC)),
+                    Icon(Icons.pin_outlined, color: textMuted),
               ),
               keyboardType: TextInputType.number,
               textInputAction: TextInputAction.done,
@@ -360,15 +356,8 @@ class _MfaPageState extends State<MfaPage> {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(10),
           gradient: _codeSent ? primaryGradient : null,
-          color: _codeSent ? null : const Color(0xFFDCDFE6),
-          boxShadow: _codeSent
-              ? const [
-                  BoxShadow(
-                      color: Color(0x4D409EFF),
-                      blurRadius: 8,
-                      offset: Offset(0, 2)),
-                ]
-              : null,
+          color: _codeSent ? null : borderColor,
+          boxShadow: _codeSent ? shadowMd(primaryColor) : null,
         ),
         child: FilledButton(
           onPressed: _codeSent ? _verify : null,

@@ -54,7 +54,7 @@ class _RoundPageState extends State<RoundPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
             content: Text('请选择正确的可选轮次！'),
-            backgroundColor: Colors.orange),
+            backgroundColor: warningColor),
       );
       return;
     }
@@ -76,7 +76,7 @@ class _RoundPageState extends State<RoundPage> {
         SnackBar(
           content: Text(
               '进入轮次失败: ${e.toString().replaceFirst("Exception: ", "")}'),
-          backgroundColor: Colors.red.shade400,
+          backgroundColor: dangerColor,
         ),
       );
     }
@@ -86,12 +86,12 @@ class _RoundPageState extends State<RoundPage> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Icon(Icons.cloud_off, size: 48, color: Color(0xFFC0C4CC)),
+        const Icon(Icons.cloud_off, size: 48, color: textMuted),
         const SizedBox(height: 16),
         Text(_error ?? '未知错误',
             textAlign: TextAlign.center,
             style:
-                const TextStyle(fontSize: 14, color: Color(0xFF909399))),
+                const TextStyle(fontSize: 14, color: textSecondary)),
         const SizedBox(height: 24),
         SizedBox(
           width: double.infinity,
@@ -144,14 +144,10 @@ class _RoundPageState extends State<RoundPage> {
                 width: 400,
                 padding: const EdgeInsets.all(32),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: surfaceColor,
                   borderRadius: BorderRadius.circular(16),
-                  boxShadow: const [
-                    BoxShadow(
-                        color: Color(0x0A000000),
-                        blurRadius: 24,
-                        offset: Offset(0, 4)),
-                  ],
+                  border: Border.all(color: borderColor, width: 0.5),
+                  boxShadow: shadowLg(Colors.black),
                 ),
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
@@ -164,7 +160,7 @@ class _RoundPageState extends State<RoundPage> {
                                   const Text('请在开放选课时使用！',
                                       style: TextStyle(
                                           fontSize: 16,
-                                          color: Color(0xFF909399))),
+                                          color: textSecondary)),
                                   const SizedBox(height: 24),
                                   OutlinedButton(
                                     onPressed: _loadBatches,
@@ -292,7 +288,7 @@ class _RoundPageState extends State<RoundPage> {
                                     Container(
                                       padding: const EdgeInsets.all(12),
                                       decoration: BoxDecoration(
-                                        color: const Color(0xFFECF5FF),
+                                        color: primarySoft,
                                         borderRadius: BorderRadius.circular(8),
                                       ),
                                       child: Row(
@@ -307,7 +303,7 @@ class _RoundPageState extends State<RoundPage> {
                                                   : '可选中，点击确定进入',
                                               style: const TextStyle(
                                                   fontSize: 12,
-                                                  color: Color(0xFF409EFF)),
+                                                  color: primaryColor),
                                             ),
                                           ),
                                         ],
@@ -322,12 +318,7 @@ class _RoundPageState extends State<RoundPage> {
                                       decoration: BoxDecoration(
                                         borderRadius: BorderRadius.circular(10),
                                         gradient: primaryGradient,
-                                        boxShadow: const [
-                                          BoxShadow(
-                                              color: Color(0x4D409EFF),
-                                              blurRadius: 8,
-                                              offset: Offset(0, 2)),
-                                        ],
+                                        boxShadow: shadowMd(primaryColor),
                                       ),
                                       child: FilledButton(
                                         onPressed: _confirm,

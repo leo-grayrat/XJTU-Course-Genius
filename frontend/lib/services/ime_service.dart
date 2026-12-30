@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 class ImeService {
   static const _channel = MethodChannel('com.xjtu.genius/ime');
+  static bool enabled = true;
   static bool _saved = false;
   static bool _observerRegistered = false;
   static Timer? _restoreTimer;
@@ -15,7 +16,15 @@ class ImeService {
     WidgetsBinding.instance.addObserver(_ImeLifecycleObserver());
   }
 
+  static Future<void> setEnabled(bool value) async {
+    enabled = value;
+    if (!value) {
+      await forceRestore();
+    }
+  }
+
   static Future<void> onFieldFocus() async {
+    if (!enabled) return;
     _restoreTimer?.cancel();
     _restoreTimer = null;
     _focusCount++;
@@ -30,7 +39,9 @@ class ImeService {
   }
 
   static void onFieldBlur() {
-    _focusCount--;
+    if (_focusCount > 0) {
+      _focusCount--;
+    }
     if (_focusCount > 0) return;
     if (!_saved) return;
     _restoreTimer?.cancel();
