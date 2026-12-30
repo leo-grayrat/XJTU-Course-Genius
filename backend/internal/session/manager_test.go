@@ -129,6 +129,7 @@ func TestClearResetsSessionState(t *testing.T) {
 
 	s := Get()
 	if s.Token != "" || s.StudentCode != "" || s.BatchCode != "" || s.Campus != "" {
-		t.Fatalf("expected cleared session, got %+v", *s)
+		t.Fatalf("expected cleared session, got token=%q studentCode=%q batchCode=%q campus=%q",
+			s.Token, s.StudentCode, s.BatchCode, s.Campus)
 	}
 }
