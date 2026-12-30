@@ -190,7 +190,7 @@ class _TimetablePanelState extends State<TimetablePanel> {
                       builder: (context, constraints) {
                         final colWidth =
                             (constraints.maxWidth - _timeColWidth) / 7;
-                        final gridHeight = _maxSections * _rowHeight;
+                        const gridHeight = _maxSections * _rowHeight;
                         return Column(
                           children: [
                             _buildDayHeader(colWidth),
