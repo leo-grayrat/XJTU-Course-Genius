@@ -28,11 +28,21 @@ class _LoginPageState extends State<LoginPage> {
   Uint8List? _captchaImg;
   String _campus = '';
 
+  String? _backendError;
+
   @override
   void initState() {
     super.initState();
     // Multi-instance: each Flutter app connects to its own backend subprocess
-    BackendService().port.then((port) => _api.connectPort(port));
+    BackendService().port.then((port) {
+      _api.connectPort(port);
+    }).catchError((Object err) {
+      if (mounted) {
+        setState(() {
+          _backendError = err.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    });
     _accountFocus.addListener(() {
       if (_accountFocus.hasFocus) {
         ImeService.onFieldFocus();
@@ -110,8 +120,14 @@ class _LoginPageState extends State<LoginPage> {
       }
 
       if (result['account_choice_required'] == true) {
-        final choices =
-            List<Map<String, String>>.from(result['choices'] ?? []);
+        final rawChoices = result['choices'];
+        final choices = rawChoices is List
+            ? rawChoices
+                .whereType<Map>()
+                .map((e) => e.map(
+                    (k, v) => MapEntry(k.toString(), v?.toString() ?? '')))
+                .toList()
+            : <Map<String, String>>[];
         if (!mounted) return;
         setState(() => _loading = false);
         final chosen = await _showAccountChoice(choices);
@@ -191,7 +207,7 @@ class _LoginPageState extends State<LoginPage> {
   void _showError(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: Colors.red.shade400),
+      SnackBar(content: Text(msg), backgroundColor: dangerColor),
     );
   }
 
@@ -227,8 +243,7 @@ class _LoginPageState extends State<LoginPage> {
                                   strokeWidth: 3)),
                           SizedBox(height: 16),
                           Text('正在登录...',
-                              style:
-                                  TextStyle(color: Color(0xFF909399))),
+                              style: TextStyle(color: textSecondary)),
                         ],
                       )
                     : _buildForm(),
@@ -245,14 +260,10 @@ class _LoginPageState extends State<LoginPage> {
       width: 400,
       padding: const EdgeInsets.all(32),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: surfaceColor,
         borderRadius: BorderRadius.circular(16),
-        boxShadow: const [
-          BoxShadow(
-              color: Color(0x0A000000),
-              blurRadius: 24,
-              offset: Offset(0, 4)),
-        ],
+        border: Border.all(color: borderColor, width: 0.5),
+        boxShadow: shadowLg(Colors.black),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -260,13 +271,29 @@ class _LoginPageState extends State<LoginPage> {
           _buildLogo(),
           const SizedBox(height: 12),
           const Text('西安交通大学',
-              style: TextStyle(fontSize: 13, color: Color(0xFF909399))),
+              style: TextStyle(fontSize: 13, color: textSecondary)),
           const SizedBox(height: 4),
           const Text('统一身份认证',
               style: TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.w700,
-                  color: Color(0xFF303133))),
+                  color: textPrimary)),
+          if (_backendError != null) ...[
+            const SizedBox(height: 16),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: dangerColor.withAlpha(20),
+                borderRadius: BorderRadius.circular(radiusSm),
+                border: Border.all(color: dangerColor.withAlpha(60)),
+              ),
+              child: Text(
+                _backendError!,
+                style: const TextStyle(fontSize: 12.5, color: dangerColor),
+              ),
+            ),
+          ],
           const SizedBox(height: 28),
           _buildInputs(),
           if (_captchaRequired) ...[
@@ -277,7 +304,7 @@ class _LoginPageState extends State<LoginPage> {
           _buildLoginButton(),
           const SizedBox(height: 12),
           const Text('Ctrl + Enter 快速登录',
-              style: TextStyle(fontSize: 11, color: Color(0xFFC0C4CC))),
+              style: TextStyle(fontSize: 11, color: textMuted)),
         ],
       ),
     );
@@ -328,16 +355,16 @@ class _LoginPageState extends State<LoginPage> {
             decoration: const InputDecoration(
               hintText: '请输入账号',
               prefixIcon:
-                  Icon(Icons.person_outline, color: Color(0xFFC0C4CC)),
+                  Icon(Icons.person_outline, color: textMuted),
               border: OutlineInputBorder(
                 borderRadius:
                     BorderRadius.vertical(top: Radius.circular(10)),
-                borderSide: BorderSide(color: Color(0xFFEBEEF5)),
+                borderSide: BorderSide(color: borderColor),
               ),
               enabledBorder: OutlineInputBorder(
                 borderRadius:
                     BorderRadius.vertical(top: Radius.circular(10)),
-                borderSide: BorderSide(color: Color(0xFFEBEEF5)),
+                borderSide: BorderSide(color: borderColor),
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius:
@@ -348,7 +375,7 @@ class _LoginPageState extends State<LoginPage> {
             onChanged: (_) => _resetCaptcha(),
             textInputAction: TextInputAction.next,
           ),
-          Container(height: 1, color: const Color(0xFFF2F6FC)),
+          Container(height: 1, color: borderLight),
           TextField(
             controller: _pwdCtl,
             focusNode: _pwdFocus,
@@ -359,16 +386,16 @@ class _LoginPageState extends State<LoginPage> {
             decoration: const InputDecoration(
               hintText: '请输入密码',
               prefixIcon:
-                  Icon(Icons.lock_outline, color: Color(0xFFC0C4CC)),
+                  Icon(Icons.lock_outline, color: textMuted),
               border: OutlineInputBorder(
                 borderRadius:
                     BorderRadius.vertical(bottom: Radius.circular(10)),
-                borderSide: BorderSide(color: Color(0xFFEBEEF5)),
+                borderSide: BorderSide(color: borderColor),
               ),
               enabledBorder: OutlineInputBorder(
                 borderRadius:
                     BorderRadius.vertical(bottom: Radius.circular(10)),
-                borderSide: BorderSide(color: Color(0xFFEBEEF5)),
+                borderSide: BorderSide(color: borderColor),
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius:
@@ -404,7 +431,7 @@ class _LoginPageState extends State<LoginPage> {
           focusNode: _captchaFocus,
           decoration: const InputDecoration(
             hintText: '输入验证码',
-            prefixIcon: Icon(Icons.security, color: Color(0xFFC0C4CC)),
+            prefixIcon: Icon(Icons.security, color: textMuted),
           ),
           textInputAction: TextInputAction.done,
           onSubmitted: (_) => _login(),
@@ -421,17 +448,10 @@ class _LoginPageState extends State<LoginPage> {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(10),
           gradient: _loading ? null : primaryGradient,
-          boxShadow: _loading
-              ? null
-              : const [
-                  BoxShadow(
-                      color: Color(0x4D409EFF),
-                      blurRadius: 8,
-                      offset: Offset(0, 2)),
-                ],
+          boxShadow: _loading ? null : shadowMd(primaryColor),
         ),
         child: FilledButton(
-          onPressed: _loading ? null : _login,
+          onPressed: (_loading || _backendError != null) ? null : _login,
           style: FilledButton.styleFrom(
             backgroundColor: Colors.transparent,
             shadowColor: Colors.transparent,

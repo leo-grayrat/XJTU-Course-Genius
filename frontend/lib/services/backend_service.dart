@@ -53,6 +53,9 @@ class BackendService {
     final path = _findBackend();
     if (path == null) {
       debugPrint('[BackendService] backend binary not found');
+      if (!_portCompleter.isCompleted) {
+        _portCompleter.completeError('未找到后端程序 $_exeName，请确认安装文件完整');
+      }
       return false;
     }
 

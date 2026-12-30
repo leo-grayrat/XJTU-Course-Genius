@@ -18,6 +18,11 @@ class ApiService {
   String get baseUrl => _baseUrl;
 
   final http.Client _client = http.Client();
+  static const _requestTimeout = Duration(seconds: 20);
+
+  void dispose() {
+    _client.close();
+  }
 
   // ── Port discovery ──
 
@@ -89,8 +94,6 @@ class ApiService {
 
   // ── HTTP helpers ──
 
-  bool _reloginInProgress = false;
-
   Future<dynamic> _request(
     String method,
     String path, {
@@ -100,37 +103,40 @@ class ApiService {
     http.Response resp;
     final headers = {'Content-Type': 'application/json'};
 
-    switch (method) {
-      case 'GET':
-        resp = await _client.get(uri, headers: headers);
-        break;
-      case 'POST':
-        resp = await _client.post(uri, headers: headers, body: jsonEncode(body));
-        break;
-      default:
-        throw Exception('Unknown method $method');
-    }
-
-    // Auto re-login on session expiry
-    if (resp.body.trimLeft().startsWith('<') && !_reloginInProgress) {
-      _reloginInProgress = true;
-      try {
-        debugPrint('[ApiService] session expired, auto relogin...');
-        final reloginOk = await _tryRelogin();
-        if (reloginOk) {
-          debugPrint('[ApiService] relogin OK, retrying $path');
-          return _request(method, path, body: body);
-        }
-      } finally {
-        _reloginInProgress = false;
+    try {
+      switch (method) {
+        case 'GET':
+          resp = await _client
+              .get(uri, headers: headers)
+              .timeout(_requestTimeout);
+          break;
+        case 'POST':
+          resp = await _client
+              .post(uri, headers: headers, body: jsonEncode(body ?? {}))
+              .timeout(_requestTimeout);
+          break;
+        default:
+          throw Exception('Unknown method $method');
       }
-      throw SessionExpiredException();
+    } on SocketException {
+      throw Exception('无法连接本地后端服务，请重启应用');
+    } on HttpException {
+      throw Exception('网络请求异常，请重试');
+    } on Exception catch (e) {
+      if (e.toString().contains('TimeoutException')) {
+        throw Exception('请求超时，请检查网络连接');
+      }
+      rethrow;
     }
 
     if (resp.statusCode >= 400) {
       try {
         final err = jsonDecode(resp.body);
-        throw Exception(err['error'] ?? '请求失败');
+        final msg = (err is Map ? err['error'] : null)?.toString() ?? '请求失败';
+        if (msg.contains('会话已过期')) {
+          throw SessionExpiredException();
+        }
+        throw Exception(msg);
       } catch (e) {
         if (e is SessionExpiredException || e.toString().contains('会话')) rethrow;
         throw Exception('服务器错误 (${resp.statusCode})');
@@ -142,20 +148,6 @@ class ApiService {
     } catch (_) {
       throw Exception('服务器返回异常数据');
     }
-  }
-
-  Future<bool> _tryRelogin() async {
-    try {
-      final resp = await _client.post(
-        Uri.parse('$_baseUrl/relogin'),
-        headers: {'Content-Type': 'application/json'},
-      );
-      if (resp.statusCode == 200) {
-        final data = jsonDecode(resp.body);
-        return data['status'] == 'ok';
-      }
-    } catch (_) {}
-    return false;
   }
 
   // ── Login & MFA ──
@@ -195,7 +187,11 @@ class ApiService {
 
   Future<List<BatchInfo>> getBatches() async {
     final data = await _request('GET', '/batches');
-    return (data as List).map((j) => BatchInfo.fromJson(j)).toList();
+    if (data is! List) return [];
+    return data
+        .whereType<Map>()
+        .map((j) => BatchInfo.fromJson(Map<String, dynamic>.from(j)))
+        .toList();
   }
 
   Future<Map<String, dynamic>> enterRound(String batchCode) async {
@@ -214,9 +210,12 @@ class ApiService {
       _request('POST', '/courses/drop', body: {'teachingClassId': teachingClassId});
 
   Future<Map<String, dynamic>> queryCourses(String type, {String keyword = ''}) async {
-    final qs = keyword.isNotEmpty ? '?keyword=$keyword' : '';
-    final data = await _request('GET', '/courses/query/$type$qs');
-    return data as Map<String, dynamic>;
+    final encodedType = Uri.encodeComponent(type);
+    final qs = keyword.isNotEmpty
+        ? '?keyword=${Uri.encodeQueryComponent(keyword)}'
+        : '';
+    final data = await _request('GET', '/courses/query/$encodedType$qs');
+    return data is Map<String, dynamic> ? data : <String, dynamic>{'courses': []};
   }
 
   // ── Selection ──
@@ -253,14 +252,24 @@ class ApiService {
 
   Future<List<Map<String, String>>> getVolunteerSlots() async {
     final data = await _request('GET', '/volunteer/slots');
-    return (data as List).map<Map<String, String>>((e) =>
-        {'grade': e['grade']?.toString() ?? '', 'name': e['name']?.toString() ?? ''}).toList();
+    if (data is! List) return [];
+    return data
+        .whereType<Map>()
+        .map<Map<String, String>>((e) => {
+              'grade': e['grade']?.toString() ?? '',
+              'name': e['name']?.toString() ?? '',
+            })
+        .toList();
   }
 
   /// Ask server which volunteer slots this specific course can go into
   Future<List<String>> checkVolunteerSlots(String courseId, String classType, String campus) async {
-    final data = await _request('GET', '/volunteer/check-slots?courseId=$courseId&classType=$classType&campus=$campus');
-    return (data as List).map<String>((e) => e.toString()).toList();
+    final qs = 'courseId=${Uri.encodeQueryComponent(courseId)}'
+        '&classType=${Uri.encodeQueryComponent(classType)}'
+        '&campus=${Uri.encodeQueryComponent(campus)}';
+    final data = await _request('GET', '/volunteer/check-slots?$qs');
+    if (data is! List) return [];
+    return data.map<String>((e) => e.toString()).toList();
   }
 
   // ── Session ──

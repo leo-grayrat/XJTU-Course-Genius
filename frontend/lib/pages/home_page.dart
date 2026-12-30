@@ -24,6 +24,9 @@ class _HomePageState extends State<HomePage> {
   String _currentView = 'selected';
   String _keyword = '';
   final _keywordCtl = TextEditingController();
+  final Map<String, String> _tabKeywords = {};
+  final _logScrollCtl = ScrollController();
+  int _lastLogCount = 0;
   bool _loading = false;
   List<dynamic> _tableData = [];
 
@@ -79,6 +82,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _keywordCtl.dispose();
+    _logScrollCtl.dispose();
     _statusTimer?.cancel();
     _sessionTimer?.cancel();
     super.dispose();
@@ -286,6 +290,14 @@ class _HomePageState extends State<HomePage> {
             _statusTimer?.cancel();
           }
         });
+        if (s.log.length != _lastLogCount) {
+          _lastLogCount = s.log.length;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (_logScrollCtl.hasClients) {
+              _logScrollCtl.jumpTo(_logScrollCtl.position.maxScrollExtent);
+            }
+          });
+        }
       } catch (_) {}
     });
   }
@@ -298,6 +310,10 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _onSidebarItem(SidebarItem item) {
+    // Persist the current tab's search keyword before switching tabs
+    if (_currentView != 'selected') {
+      _tabKeywords[_currentView] = _keyword;
+    }
     setState(() => _currentItem = item);
     switch (item) {
       case SidebarItem.selected:
@@ -317,9 +333,22 @@ class _HomePageState extends State<HomePage> {
         break;
     }
     if (item != SidebarItem.selection && item != SidebarItem.config) {
+      final savedKw = _tabKeywords[_currentView] ?? '';
+      _keyword = savedKw;
+      _keywordCtl.text = savedKw;
       _loadCourseData(_currentView);
       if (_volunteerSlots.isEmpty) _loadVolunteerSlots();
     }
+  }
+
+  void _showSuccess(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+          content: Text(msg, style: const TextStyle(color: Colors.white)),
+          duration: const Duration(seconds: 2),
+          backgroundColor: successColor),
+    );
   }
 
   void _showError(String msg) {
@@ -367,8 +396,12 @@ class _HomePageState extends State<HomePage> {
   KeyEventResult _handleGlobalKey(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final ctrl = HardwareKeyboard.instance.isControlPressed;
+    final primaryFocus = FocusManager.instance.primaryFocus;
+    final inTextField = primaryFocus?.context?.widget is EditableText ||
+        primaryFocus?.context?.findAncestorWidgetOfExactType<EditableText>() !=
+            null;
 
-    if (ctrl && event.logicalKey == LogicalKeyboardKey.keyB) {
+    if (ctrl && !inTextField && event.logicalKey == LogicalKeyboardKey.keyB) {
       _toggleSelection();
       return KeyEventResult.handled;
     }
@@ -383,7 +416,7 @@ class _HomePageState extends State<HomePage> {
       }
       return KeyEventResult.handled;
     }
-    if (ctrl) {
+    if (ctrl && !inTextField) {
       final digits = {
         LogicalKeyboardKey.digit1: SidebarItem.selected,
         LogicalKeyboardKey.digit2: SidebarItem.tjkc,
@@ -700,13 +733,22 @@ class _HomePageState extends State<HomePage> {
                         Row(children: [
                           const Icon(Icons.person_outline_rounded, size: 13, color: textMuted),
                           const SizedBox(width: 3),
-                          Text(teacher, style: const TextStyle(fontSize: 12, color: textSecondary)),
+                          Flexible(
+                            child: Text(teacher,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12, color: textSecondary)),
+                          ),
                           if (place.isNotEmpty) ...[
                             const SizedBox(width: 14),
                             const Icon(Icons.location_on_outlined, size: 13, color: textMuted),
                             const SizedBox(width: 3),
-                            Expanded(child: Text(place, overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 12, color: textSecondary))),
+                            Expanded(
+                              child: Text(place,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12, color: textSecondary)),
+                            ),
                           ],
                         ]),
                         if (time.isNotEmpty)
@@ -797,119 +839,118 @@ class _HomePageState extends State<HomePage> {
     final s = _selStatus;
     final total = _wishList.isNotEmpty ? _wishList.length : (s?.totalCourse ?? 0);
     final progress = s?.progress ?? 0;
-    final doneCount = progress.clamp(0, total);
+    final doneCount = total > 0 ? progress.clamp(0, total) : 0;
     final ratio = total > 0 ? doneCount / total : 0.0;
 
     final logs = _buildLogs(s);
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.all(20),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            padding: const EdgeInsets.all(32),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
             decoration: BoxDecoration(
               color: surfaceColor,
-              borderRadius: BorderRadius.circular(radiusXl),
+              borderRadius: BorderRadius.circular(radiusLg),
               border: Border.all(color: borderColor),
-              boxShadow: shadowMd(Colors.black),
+              boxShadow: shadowSm(Colors.black),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Container(
-                  width: 72,
-                  height: 72,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(20),
-                    gradient: _selecting ? accentGradient : primaryGradient,
-                    boxShadow: shadowMd(
-                        _selecting ? accentPurple : primaryColor),
-                  ),
-                  child: Icon(
-                    _selecting
-                        ? Icons.sync_rounded
-                        : Icons.rocket_launch_rounded,
-                    size: 36,
-                    color: Colors.white,
-                  ),
+                Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(12),
+                        color: _selecting
+                            ? primaryColor.withAlpha(24)
+                            : surfaceSecondary,
+                      ),
+                      child: Icon(
+                        _selecting
+                            ? Icons.sync_rounded
+                            : Icons.rocket_launch_rounded,
+                        size: 22,
+                        color: _selecting ? primaryColor : textSecondary,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _selecting
+                                ? '抢课进行中...'
+                                : (s != null && s.log.isNotEmpty ? '已停止' : '准备就绪'),
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '待抢 $total 门 · 已完成 $doneCount 门 (${(ratio * 100).toInt()}%)',
+                            style: const TextStyle(
+                                fontSize: 12.5, color: textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    _statChip('$doneCount / $total', '进度'),
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      height: 40,
+                      child: FilledButton.icon(
+                        onPressed: _toggleSelection,
+                        icon: Icon(
+                          _selecting
+                              ? Icons.stop_rounded
+                              : Icons.play_arrow_rounded,
+                          size: 20,
+                        ),
+                        label: Text(
+                          _selecting ? '停止抢课' : '开始抢课',
+                          style: const TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor:
+                              _selecting ? dangerColor : primaryColor,
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 20),
-                Text(_selecting ? '抢课进行中...' : '准备就绪',
-                    style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        color: textPrimary)),
                 if (s != null) ...[
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 14),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(4),
                     child: LinearProgressIndicator(
                       value: ratio,
-                      minHeight: 8,
+                      minHeight: 6,
                       backgroundColor: borderColor,
                       valueColor:
                           const AlwaysStoppedAnimation<Color>(successColor),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      _statChip('$doneCount / $total', '课程进度'),
-                      const SizedBox(width: 12),
-                      _statChip('${(ratio * 100).toInt()}%', '完成率'),
-                    ],
-                  ),
                 ],
-                const SizedBox(height: 28),
-                SizedBox(
-                  width: 200,
-                  height: 52,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(14),
-                      gradient: _selecting
-                          ? const LinearGradient(
-                              colors: [dangerColor, Color(0xFFDC2626)])
-                          : primaryGradient,
-                      boxShadow:
-                          shadowMd(_selecting ? dangerColor : primaryColor),
-                    ),
-                    child: FilledButton(
-                      onPressed: _toggleSelection,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Colors.transparent,
-                        shadowColor: Colors.transparent,
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                              _selecting
-                                  ? Icons.stop_rounded
-                                  : Icons.play_arrow_rounded,
-                              size: 26),
-                          const SizedBox(width: 8),
-                          Text(_selecting ? '停 止' : '开 始',
-                              style: const TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w600)),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
               ],
             ),
           ),
-          if (_wishList.isNotEmpty && _selecting) ...[
-            const SizedBox(height: 20),
+          if (_wishList.isNotEmpty) ...[
+            const SizedBox(height: 16),
             Container(
-              constraints: const BoxConstraints(maxHeight: 400),
-              padding: const EdgeInsets.all(20),
+              constraints: const BoxConstraints(maxHeight: 340),
+              padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: surfaceColor,
                 borderRadius: BorderRadius.circular(radiusLg),
@@ -925,7 +966,7 @@ class _HomePageState extends State<HomePage> {
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
                           color: textPrimary)),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
                   Flexible(
                     child: ListView.builder(
                       shrinkWrap: true,
@@ -937,10 +978,10 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
           ],
-          if (_selecting && logs.isNotEmpty) ...[
+          if (logs.isNotEmpty) ...[
             const SizedBox(height: 16),
             Container(
-              constraints: const BoxConstraints(maxHeight: 300),
+              constraints: const BoxConstraints(maxHeight: 320),
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
                 color: surfaceColor,
@@ -952,24 +993,50 @@ class _HomePageState extends State<HomePage> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('日志',
-                      style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: textPrimary)),
-                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      const Text('运行日志',
+                          style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: textPrimary)),
+                      const SizedBox(width: 8),
+                      Text('${logs.length} 条',
+                          style: const TextStyle(
+                              fontSize: 12, color: textMuted)),
+                      const Spacer(),
+                      TextButton.icon(
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: logs.join('\n')));
+                          _showSuccess('日志已复制');
+                        },
+                        icon: const Icon(Icons.copy_rounded, size: 15),
+                        label: const Text('复制全部', style: TextStyle(fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
                   Flexible(
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: logs.length,
-                      itemBuilder: (_, i) {
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 3),
-                          child: Text(logs[i],
-                              style: const TextStyle(
-                                  fontSize: 12.5, color: textSecondary)),
-                        );
-                      },
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: surfaceSecondary,
+                        borderRadius: BorderRadius.circular(radiusSm),
+                        border: Border.all(color: borderLight),
+                      ),
+                      child: SingleChildScrollView(
+                        controller: _logScrollCtl,
+                        child: SelectableText(
+                          logs.join('\n'),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            height: 1.5,
+                            fontFamily: 'monospace',
+                            color: textSecondary,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -1195,6 +1262,8 @@ class _HomePageState extends State<HomePage> {
       ),
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
+        shape: const Border(),
+        collapsedShape: const Border(),
         tilePadding:
             const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
         childrenPadding:
@@ -1323,6 +1392,7 @@ class _HomePageState extends State<HomePage> {
                                   while (_wishList[i].length <= 6) { _wishList[i].add(''); }
                                   _wishList[i][6] = v;
                                 });
+                                _saveConfig();
                               }
                             });
                           },
@@ -1375,16 +1445,16 @@ class _HomePageState extends State<HomePage> {
                 runSpacing: 6,
                 children: conflicts.map((cid) {
                   final cname = _courseNameCache[cid];
-                  final tip = cname != null ? '$cname\n$cid' : cid;
                   return Tooltip(
-                    message: tip,
-                    richMessage: cname != null ? TextSpan(
-                      children: [
-                        TextSpan(text: cname, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                        const TextSpan(text: '\n'),
-                        TextSpan(text: cid, style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5)),
-                      ],
-                    ) : null,
+                    richMessage: cname != null
+                        ? TextSpan(
+                            children: [
+                              TextSpan(text: cname, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                              const TextSpan(text: '\n'),
+                              TextSpan(text: cid, style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5)),
+                            ],
+                          )
+                        : TextSpan(text: cid),
                   child: Container(
                     padding: const EdgeInsets.only(left: 7, right: 2, top: 4, bottom: 4),
                     decoration: BoxDecoration(
@@ -1578,7 +1648,7 @@ class _HomePageState extends State<HomePage> {
     if (ok != true || !mounted) return;
     try {
       await api.dropCourse(id);
-      _showError('退课成功');
+      _showSuccess('退课成功');
       // Refresh selected courses
       _loadCourseData('selected');
     } catch (e) {
@@ -1817,18 +1887,25 @@ class _ConflictPickerDialogState extends State<_ConflictPickerDialog> {
                                     const SizedBox(height: 2),
                                     Row(
                                       children: [
-                                        Text(cteacher,
-                                            style: const TextStyle(
-                                                fontSize: 12,
-                                                color:
-                                                    textMuted)),
-                                        const SizedBox(width: 8),
-                                        if (cplace.isNotEmpty)
-                                          Text(cplace,
+                                        Flexible(
+                                          child: Text(cteacher,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                               style: const TextStyle(
-                                                  fontSize: 11,
-                                                  color:
-                                                      textMuted)),
+                                                  fontSize: 12,
+                                                  color: textMuted)),
+                                        ),
+                                        if (cplace.isNotEmpty) ...[
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(cplace,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                    fontSize: 11,
+                                                    color: textMuted)),
+                                          ),
+                                        ],
                                       ],
                                     ),
                                     const SizedBox(height: 2),
