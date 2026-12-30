@@ -32,25 +32,6 @@ func setupLogging() *os.File {
 	return f
 }
 
-// func configDir() string {
-// 	var dir string
-// 	switch runtime.GOOS {
-// 	case "windows":
-// 		dir = os.Getenv("APPDATA")
-// 		if dir == "" {
-// 			dir = filepath.Join(os.Getenv("USERPROFILE"), "AppData", "Roaming")
-// 		}
-// 	case "darwin":
-// 		dir = filepath.Join(os.Getenv("HOME"), "Library", "Application Support")
-// 	default:
-// 		dir = os.Getenv("XDG_CONFIG_HOME")
-// 		if dir == "" {
-// 			dir = filepath.Join(os.Getenv("HOME"), ".config")
-// 		}
-// 	}
-// 	return filepath.Join(dir, "xjtu-genius")
-// }
-
 func writePortFile(port string) {
 	dir := config.Dir()
 	if err := os.MkdirAll(dir, 0755); err != nil {

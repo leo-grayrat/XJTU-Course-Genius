@@ -37,9 +37,7 @@ frontend/
 ├── macos/Runner/
 │   └── MainFlutterWindow.swift      # macOS IME 切换（TISSelectInputSource）
 ├── web/iife.min.js                  # FingerprintJS 库（供原版 Python 使用）
-└── test/
-    ├── api_service_test.dart         # API 服务单元测试（24 个测试用例）
-    └── widget_test.dart              # 基础 Widget 测试
+└── test/                          # 自动化测试（若已添加）
 ```
 
 ## 核心模块详解
@@ -252,7 +250,7 @@ flutter run -d windows
 ### 测试
 
 ```bash
-# 运行所有测试（24 个 API 测试 + 1 个 Widget 测试）
+# 运行所有测试
 flutter test
 
 # 代码分析

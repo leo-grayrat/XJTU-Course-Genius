@@ -36,7 +36,6 @@ XJTU-Course-Genius/
 │   ├── main.go
 │   └── go.mod
 │
-├── login.py                   # 原版 PyQt5 客户端（已弃用，保留参考）
 ├── docs/                      # 设计文档
 └── README.md
 ```
